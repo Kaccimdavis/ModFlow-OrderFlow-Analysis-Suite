@@ -52,6 +52,7 @@ import websockets
 
 from orderflow_system.data.feed_session import FeedSession, VENUE_POLICIES
 from orderflow_system.data.models import Tick, Side, OrderbookSnapshot, OrderbookLevel
+from orderflow_system.data.source_store import SourceTick
 
 logger = logging.getLogger(__name__)
 
@@ -253,10 +254,13 @@ class HyperliquidFeed:
         rest_url: str = HYPERLIQUID_REST,
         ws_url: str = HYPERLIQUID_WS_URL,
         clock: Callable[[], float] = time.monotonic,
+        on_source_tick: Optional[Callable] = None,
     ):
         self.symbols = [str(s).upper() for s in symbols]
         self.on_tick = on_tick
         self.on_orderbook = on_orderbook
+        self.on_source_tick = on_source_tick
+        self.source_record_failures = 0
         self.stale_after_s = float(stale_after_s)
         self.rest_url = str(rest_url)
         self.ws_url = ws_url
@@ -468,6 +472,29 @@ class HyperliquidFeed:
             self.ticks += 1
             if self.on_tick:
                 await self.on_tick(symbol, tick)
+            if self.on_source_tick and tick.trade_id:
+                source_tick = SourceTick(
+                    source_id=f"hyperliquid:{coin}",
+                    venue="hyperliquid",
+                    market="hip3" if ":" in coin else "perp",
+                    instrument=symbol,
+                    timestamp_ms=ts,
+                    price=tick.price,
+                    size=tick.size,
+                    side=side,
+                    trade_id=tick.trade_id,
+                    classification="exchange_aggressor",
+                    data_origin="live_stream",
+                )
+                try:
+                    result = self.on_source_tick(source_tick)
+                    if hasattr(result, "__await__"):
+                        await result
+                except Exception as exc:  # noqa: BLE001 — persistence must not kill the feed
+                    self.source_record_failures += 1
+                    if self.source_record_failures in (1, 10, 100):
+                        logger.warning("Hyperliquid source-tick recording failed (%d): %s",
+                                       self.source_record_failures, exc)
 
     async def _handle_book(self, data: dict) -> None:
         coin = str(data.get("coin") or "")
@@ -606,6 +633,7 @@ class HyperliquidFeed:
             "symbols": list(self.books),
             "ticks": self.ticks,
             "junk_prints": self.junk_prints,
+            "source_record_failures": self.source_record_failures,
             "books": {s: b.health() for s, b in self.books.items()},
         }
         if self._session is not None:

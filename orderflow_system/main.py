@@ -54,6 +54,7 @@ from orderflow_system.data.hyperliquid_feed import HyperliquidFeed
 from orderflow_system.data.okx_feed import OkxFeed
 from orderflow_system.data.mt5_feed import MT5Feed
 from orderflow_system.data.candle_builder import CandleBuilder
+from orderflow_system.data.source_store import SourceTick, SourceTickStore
 from orderflow_system.data.database import Database
 from orderflow_system.analytics.volume_profile import VolumeProfileEngine
 from orderflow_system.analytics.delta import DeltaEngine
@@ -324,6 +325,9 @@ class OrderflowSystem:
         #: Buffered writes that failed (a locked disk, a full volume). Counted so a persistent
         #: problem is visible in the log without one warning per tick.
         self._db_write_failures = 0
+        self.source_tick_store: Optional[SourceTickStore] = None
+        self._source_tick_buffer: list[SourceTick] = []
+        self._source_tick_failures = 0
         # Bounded per-symbol tape buffer (dashboard initial fill + burst reads).
         # deque(maxlen=N) = O(1) append, fixed memory, no list copies on trim.
         self._recent_ticks_max = 500
@@ -343,6 +347,10 @@ class OrderflowSystem:
 
         # Initialize database
         await self.db.connect()
+        if self.data_source == DataSource.HYPERLIQUID:
+            self.source_tick_store = SourceTickStore(db_path_for_this_process())
+            await self.source_tick_store.connect()
+            logger.info("Hyperliquid source-tick recorder connected")
         logger.info("Database connected")
 
         # Initialize Telegram
@@ -432,6 +440,7 @@ class OrderflowSystem:
                 symbols=symbols,
                 on_tick=self._on_tick,
                 on_orderbook=self._on_orderbook,
+                on_source_tick=self._buffer_source_tick,
             )
             feed_tasks.append(self.feed.start())
             logger.info(f"Hyperliquid feed configured: {symbols}")
@@ -578,10 +587,41 @@ class OrderflowSystem:
             except Exception as exc:                  # noqa: BLE001 — timeout included
                 logger.warning("final tick flush did not finish: %s", exc)
             try:
+                await asyncio.wait_for(self._flush_source_ticks(), timeout=10)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("final Hyperliquid source-tick flush did not finish: %s", exc)
+            try:
+                if self.source_tick_store is not None:
+                    await asyncio.wait_for(self.source_tick_store.close(), timeout=10)
+                    self.source_tick_store = None
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Hyperliquid source-tick store close did not finish: %s", exc)
+            try:
                 await asyncio.wait_for(self.db.close(), timeout=10)
             except Exception as exc:                  # noqa: BLE001
                 logger.warning("database close did not finish: %s", exc)
         logger.info("System stopped.")
+
+    async def _buffer_source_tick(self, tick: SourceTick) -> None:
+        """Bounded live-print buffer; persistence errors never escape into the websocket reader."""
+        if self.source_tick_store is None:
+            return
+        self._source_tick_buffer.append(tick)
+        if len(self._source_tick_buffer) >= self._tick_batch_size:
+            await self._flush_source_ticks()
+
+    async def _flush_source_ticks(self) -> None:
+        if not self._source_tick_buffer or self.source_tick_store is None:
+            return
+        batch = self._source_tick_buffer
+        self._source_tick_buffer = []
+        try:
+            await self.source_tick_store.insert_batch(batch)
+        except Exception as exc:  # noqa: BLE001 — keep the market feed alive
+            self._source_tick_failures += len(batch)
+            if self._source_tick_failures in (len(batch), 10, 100, 1000):
+                logger.warning("Hyperliquid source-tick batch failed (%d prints lost): %s",
+                               self._source_tick_failures, exc)
 
     async def _drain_tick_buffers(self) -> None:
         """Persist whatever the last batch left behind, before the database closes.
@@ -958,6 +998,9 @@ class OrderflowSystem:
                 prune_interval = max(1, _ph) * 3600
             except Exception:                        # noqa: BLE001 — keep the last good interval
                 pass
+
+            # Flush source-aware Hyperliquid prints before the legacy instrument-only ticks.
+            await self._flush_source_ticks()
 
             # Flush remaining tick buffers. Guarded per symbol: this loop also rebuilds the volume
             # profiles, runs retention and broadcasts stats, and one failing write must not end it
