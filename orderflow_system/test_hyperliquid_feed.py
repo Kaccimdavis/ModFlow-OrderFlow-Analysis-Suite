@@ -430,6 +430,26 @@ def test_hip3_gold_maps_internal_xauusdt_to_namespaced_wire_coin():
     assert feed._price_decimals("xyz:GOLD") == 2
 
 
+def test_hip3_live_recorder_skips_local_clock_fallback_timestamps():
+    async def main():
+        recorded = []
+
+        def meta(dex=None):
+            return LISTING if dex is None else _meta([("GOLD", {"szDecimals": 4})])
+
+        frames = [_trades(_trade(coin="xyz:GOLD", side="B", px="2000.12", sz="0.25",
+                                 tid=9002, ts=None))]
+        feed, _ws, _ticks, _books, session = await _run_feed(
+            frames, symbols=("XAUUSDT",), meta=meta, on_source_tick=recorded.append)
+        await session.stop()
+        return feed, recorded
+
+    feed, recorded = asyncio.run(main())
+    assert recorded == [], "local receipt time must never be stored as a venue trade timestamp"
+    assert feed.ticks == 1, "legacy live pipeline behavior remains unchanged"
+    assert feed._ts_fallback_warned is True
+
+
 def test_hip3_live_trade_callback_preserves_source_identity_and_aggressor_side():
     async def main():
         recorded = []

@@ -62,12 +62,12 @@ It requests the `xyz` DEX meta separately, keeps the namespace in its listing/de
 subscribes to both `trades` and `l2Book` using the fully qualified wire coin. The internal
 instrument name remains `XAUUSDT` for the existing pipeline.
 
-Every live trade with a stable venue trade ID is passed to the source recorder with the venue's
+Every live trade with a stable venue trade ID and a valid venue timestamp is passed to the source recorder with the venue's
 taker-side classification (`B` = BUY aggressor, `A` = SELL aggressor), venue timestamp, price,
 size, source ID `hyperliquid:xyz:GOLD`, market `hip3`, and origin `live_stream`. The recorder
 writes batches to the same SQLite database in the separate `source_ticks` table. It uses a
 bounded 10,000-print retry buffer; transient storage failures do not terminate the market-data
-reader, and overflow is counted/logged. Prints without stable IDs are not persisted.
+reader, and overflow is counted/logged. Prints without stable IDs or valid venue timestamps are not persisted; the legacy feed may still use its existing local-clock fallback, but that fallback is never written into source_ticks.
 
 The legacy live feed, candle builder, and signal path remain unchanged. A successful unit/CI test
 proves mapping and callback provenance, but it does not replace a live runtime capture check

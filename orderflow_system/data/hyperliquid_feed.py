@@ -461,6 +461,7 @@ class HyperliquidFeed:
                 self._warn_junk(coin, item)
                 continue
             ts = _ts_ms(item.get("time"))
+            has_venue_timestamp = ts is not None
             if ts is None:
                 if not self._ts_fallback_warned:
                     self._ts_fallback_warned = True
@@ -472,7 +473,7 @@ class HyperliquidFeed:
             self.ticks += 1
             if self.on_tick:
                 await self.on_tick(symbol, tick)
-            if self.on_source_tick and tick.trade_id:
+            if self.on_source_tick and tick.trade_id and has_venue_timestamp:
                 source_tick = SourceTick(
                     source_id=f"hyperliquid:{coin}",
                     venue="hyperliquid",
