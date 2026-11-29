@@ -74,6 +74,8 @@ def test_delta_transition_requires_weakening_then_reversal():
     assert reading and reading.direction == "SELL"
     assert detect_delta_transition([_bar(0, 0.2), _bar(60_000, 0.3), _bar(120_000, 0.1)],
                                    _bar(180_000, -0.3)) is None
+    assert detect_delta_transition([_bar(0, 0.05), _bar(60_000, 0.03), _bar(120_000, 0.01)],
+                                   _bar(180_000, -0.3, open_=100.5, close=99.5)) is None
 
 
 def test_absorption_is_only_a_candidate_and_requires_volume_and_rejection():

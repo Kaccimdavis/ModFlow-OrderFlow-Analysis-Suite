@@ -183,6 +183,7 @@ def detect_delta_surge(history: list[DeltaBar], current: DeltaBar, *,
 
 def detect_delta_transition(history: list[DeltaBar], current: DeltaBar, *,
                             weakening_bars: int = 3,
+                            min_prior_delta_pct: float = 0.10,
                             min_delta_pct: float = 0.15) -> Optional[DeltaConfluence]:
     """Three-or-more bars of weakening same-side pressure followed by a confirmed reversal."""
     prior = history[-weakening_bars:]
@@ -194,6 +195,8 @@ def detect_delta_transition(history: list[DeltaBar], current: DeltaBar, *,
     if not signs[0] or any(sign != signs[0] for sign in signs):
         return None
     magnitudes = [abs(b.delta_pct) for b in prior]
+    if magnitudes[0] < min_prior_delta_pct:
+        return None
     if not all(a > b for a, b in zip(magnitudes, magnitudes[1:])):
         return None
     if current.delta_pct * signs[0] >= 0 or abs(current.delta_pct) < min_delta_pct:
