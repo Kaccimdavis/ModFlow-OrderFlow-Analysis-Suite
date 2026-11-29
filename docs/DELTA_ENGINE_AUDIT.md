@@ -91,11 +91,16 @@ measure. Use normalized delta percentage or source-local robust statistics for c
 
 ## Source adapters
 
-| Adapter | Side handling | Volume handling | Delta quality |
-|---|---|---|---|
-| Binance trade stream | `m=true` → SELL aggressor; `m=false` → BUY aggressor | Venue trade size | Exchange-classified |
-| Hyperliquid trade stream | `B` → BUY taker; `A` → SELL taker | Venue trade size | Exchange-classified |
-| MT5 broker ticks | Flags when available; otherwise bid/ask heuristic; ambiguous defaults BUY | Real/tick volume; defaults to 1.0 if both absent | Not consistently verified |
+| Adapter | Side handling | Volume handling | Timestamp handling | Delta quality |
+|---|---|---|---|---|
+| Binance trade stream | `m=true` → SELL aggressor; `m=false` → BUY aggressor | Venue trade size | Uses venue trade time `T`; local-clock fallback if missing | Exchange-classified |
+| Hyperliquid trade stream | `B` → BUY taker; `A` → SELL taker | Venue trade size | Uses venue `time`; legacy path falls back to local clock if missing | Exchange-classified when venue timestamp is present |
+| MT5 broker ticks | Flags when available; otherwise bid/ask heuristic; ambiguous defaults BUY | Real/tick volume; defaults to 1.0 if both absent | Converts broker-server time to UTC | Not consistently verified |
+
+The Hyperliquid source recorder now refuses to persist prints whose venue timestamp is missing.
+The legacy tick callback still receives the existing local-clock fallback for compatibility, but that
+fallback is never allowed into the source-of-truth replay table. Binance similarly prefers its
+venue trade timestamp and has a local-clock fallback only for malformed/missing-time frames.
 
 The source-aware `SourceTick` model and `source_ticks` table are the provenance boundary for the
 new study. They require stable trade IDs, source/venue/market/instrument identity, positive price
