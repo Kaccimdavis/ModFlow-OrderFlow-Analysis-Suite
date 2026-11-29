@@ -36,6 +36,11 @@ The importer is deliberately one UTC day per call, matching the existing archive
 bounded-window design. Callers should batch dates in small controlled ranges and report missing
 archive days rather than silently treating them as zero-volume data.
 
+Delta bars are timestamped at their exclusive close boundary, not their opening bucket time.
+Streaming aggregation emits a bucket only after a later bucket proves it has closed; offline
+aggregation withholds the final bucket unless the requested `end_ms` proves the full interval is
+covered. This prevents a partial live/replay bucket from being treated as a confirmed signal.
+
 ## Tick-derived delta confluences
 
 orderflow_system.analytics.delta_confluences aggregates only source_ticks records classified as
