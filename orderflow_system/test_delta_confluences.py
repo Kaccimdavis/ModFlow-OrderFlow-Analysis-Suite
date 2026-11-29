@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from orderflow_system.analytics.delta_confluences import (
-    DeltaBar, aggregate_source_ticks, detect_delta_absorption_candidate,
+    DeltaBar, aggregate_source_tick_stream, aggregate_source_ticks, detect_delta_absorption_candidate,
     detect_delta_flip, detect_delta_surge, detect_delta_transition,
 )
 from orderflow_system.data.models import Side
@@ -78,3 +78,21 @@ def test_absorption_is_only_a_candidate_and_requires_volume_and_rejection():
     assert reading and reading.direction == "SELL"
     assert reading.name == "delta_absorption_candidate"
     assert detect_delta_absorption_candidate(history, _bar(8 * 60_000, 0.45, 110.0)) is None
+
+
+
+def test_streaming_aggregation_keeps_memory_bounded_and_emits_closed_bars():
+    import asyncio
+
+    async def source():
+        yield _tick(10_000, 2000.0, 1.0, Side.BUY, "1")
+        yield _tick(20_000, 1999.0, 2.0, Side.SELL, "2")
+        yield _tick(61_000, 2001.0, 3.0, Side.BUY, "3")
+
+    async def run():
+        return [bar async for bar in aggregate_source_tick_stream(source(), timeframe_ms=60_000)]
+
+    bars = asyncio.run(run())
+    assert len(bars) == 2
+    assert bars[0].buy_volume == 1.0 and bars[0].sell_volume == 2.0
+    assert bars[1].buy_volume == 3.0 and bars[1].tick_count == 1

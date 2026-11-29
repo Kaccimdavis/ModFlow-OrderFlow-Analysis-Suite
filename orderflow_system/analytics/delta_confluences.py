@@ -10,7 +10,7 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from statistics import median
-from typing import Iterable, Optional
+from typing import AsyncIterable, AsyncIterator, Iterable, Optional
 
 from orderflow_system.data.source_store import SourceTick
 
@@ -109,9 +109,9 @@ def detect_delta_flip(previous: DeltaBar, current: DeltaBar,
     """One-bar aggressor-pressure reversal with a normalized magnitude floor."""
     if not _same_stream((previous, current)):
         return None
-    if previous.delta_pct == 0 or current.delta_pct == 0:
+    if abs(previous.delta_pct) < min_delta_pct or abs(current.delta_pct) < min_delta_pct:
         return None
-    if previous.delta_pct * current.delta_pct >= 0 or abs(current.delta_pct) < min_delta_pct:
+    if previous.delta_pct * current.delta_pct >= 0:
         return None
     direction = "BUY" if current.delta_pct > 0 else "SELL"
     return DeltaConfluence("delta_flip", direction, current.timestamp_ms, current.delta,
@@ -204,3 +204,66 @@ def detect_delta_absorption_candidate(history: list[DeltaBar], current: DeltaBar
                             "body_ratio": current.body_ratio,
                             "close_location": current.close_location,
                             "interpretation": "aggressor pressure met limited progress/rejection"})
+
+
+async def aggregate_source_tick_stream(
+    ticks: AsyncIterable[SourceTick], timeframe_ms: int = 60_000
+) -> AsyncIterator[DeltaBar]:
+    """Aggregate an already time-ordered source stream using memory bounded to one bar."""
+    if timeframe_ms <= 0:
+        raise ValueError("timeframe_ms must be positive")
+    identity: Optional[tuple[str, str, str, str]] = None
+    bucket: Optional[int] = None
+    opened = high = low = close = 0.0
+    buy = sell = 0.0
+    count = 0
+    levels: dict[float, float] = defaultdict(float)
+    last_timestamp = -1
+
+    async for tick in ticks:
+        tick_identity = (tick.source_id, tick.venue, tick.market, tick.instrument)
+        if identity is None:
+            identity = tick_identity
+        elif tick_identity != identity:
+            raise ValueError("cannot aggregate ticks from different sources or instruments")
+        if tick.classification != "exchange_aggressor":
+            raise ValueError("tick is not verified exchange-aggressor classified data")
+        if (tick.side.value not in ("buy", "sell") or not math.isfinite(tick.price)
+                or not math.isfinite(tick.size) or tick.price <= 0 or tick.size <= 0):
+            raise ValueError("invalid classified trade print")
+        if tick.timestamp_ms < last_timestamp:
+            raise ValueError("source tick stream must be ordered by timestamp")
+        last_timestamp = int(tick.timestamp_ms)
+        next_bucket = (last_timestamp // timeframe_ms) * timeframe_ms
+
+        if bucket is not None and next_bucket != bucket:
+            yield DeltaBar(
+                source_id=identity[0], venue=identity[1], market=identity[2], instrument=identity[3],
+                timestamp_ms=bucket, open=opened, high=high, low=low, close=close,
+                buy_volume=buy, sell_volume=sell, tick_count=count, price_delta=dict(levels))
+            buy = sell = 0.0
+            count = 0
+            levels = defaultdict(float)
+            bucket = None
+
+        if bucket is None:
+            bucket = next_bucket
+            opened = high = low = close = float(tick.price)
+        else:
+            high = max(high, float(tick.price))
+            low = min(low, float(tick.price))
+            close = float(tick.price)
+
+        if tick.side.value == "buy":
+            buy += float(tick.size)
+            levels[float(tick.price)] += float(tick.size)
+        else:
+            sell += float(tick.size)
+            levels[float(tick.price)] -= float(tick.size)
+        count += 1
+
+    if bucket is not None and identity is not None:
+        yield DeltaBar(
+            source_id=identity[0], venue=identity[1], market=identity[2], instrument=identity[3],
+            timestamp_ms=bucket, open=opened, high=high, low=low, close=close,
+            buy_volume=buy, sell_volume=sell, tick_count=count, price_delta=dict(levels))

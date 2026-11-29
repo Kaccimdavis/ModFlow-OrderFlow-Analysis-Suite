@@ -39,7 +39,8 @@ archive days rather than silently treating them as zero-volume data.
 ## Tick-derived delta confluences
 
 orderflow_system.analytics.delta_confluences aggregates only source_ticks records classified as
-exchange_aggressor. It refuses candle proxies and refuses mixed source/instrument windows.
+exchange_aggressor. Its asynchronous aggregate_source_tick_stream consumes ordered replay output
+with memory bounded to one bar. It refuses candle proxies and mixed source/instrument windows.
 Delta Flip requires a meaningful normalized sign reversal. Delta Surge compares normalized delta
 with a prior rolling median/MAD distribution and a prior-volume floor. Delta Transition requires
 several same-side bars with weakening normalized delta followed by a meaningful reversal.
