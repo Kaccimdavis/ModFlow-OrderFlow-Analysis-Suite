@@ -40,6 +40,19 @@ def _stub_config(monkeypatch):
     return saved
 
 
+def test_default_gold_instrument_has_explicit_hyperliquid_hip3_mapping():
+    from orderflow_system.desktop.config_store import default_config
+    from orderflow_system.desktop.engine import hyperliquid_capable
+    from orderflow_system.desktop.instrument_lookup import source_reason
+
+    rows = default_config()["instruments"]
+    gold = next(row for row in rows if row["symbol"] == "XAUUSDT")
+    assert gold["hyperliquid_symbol"] == "xyz:GOLD"
+    assert hyperliquid_capable(gold) is True
+    assert source_reason(gold, "hyperliquid") is None
+    assert source_reason(gold, "binance") is not None
+
+
 def test_source_switch_restarts_a_running_engine(monkeypatch):
     saved = _stub_config(monkeypatch)
     calls = []

@@ -414,6 +414,7 @@ def default_config() -> dict[str, Any]:
             "mt5_symbol": MT5.symbols.get(sym, ""),
             "alpaca_symbol": ALPACA_SETTINGS.symbols.get(sym, ""),
             "bybit_symbol": sym if sym in BYBIT_FALLBACK_SYMBOLS else "",
+            "hyperliquid_symbol": "xyz:GOLD" if sym == "XAUUSDT" else "",
             "tick_size": cfg.tick_size,
             "patterns": {
                 "absorption": {
