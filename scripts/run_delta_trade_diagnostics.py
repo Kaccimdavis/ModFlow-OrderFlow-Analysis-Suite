@@ -71,8 +71,9 @@ def load_trades(path: Path, time_col: str, direction_col: str,
 
 
 async def replay_events(db_path: Path, trades: list[dict], source_id: str,
-                        instrument: str, timeframe_ms: int) -> tuple[list[DeltaConfluence], int, int]:
-    start_ms = min(t["timestamp_ms"] for t in trades) - 20 * timeframe_ms - timeframe_ms
+                        instrument: str, timeframe_ms: int,
+                        max_age_ms: int) -> tuple[list[DeltaConfluence], int, int]:
+    start_ms = min(t["timestamp_ms"] for t in trades) - 20 * timeframe_ms - max_age_ms
     end_ms = max(t["timestamp_ms"] for t in trades)
     store = SourceTickStore(str(db_path))
     await store.connect()
@@ -199,11 +200,11 @@ def main() -> None:
     trades = load_trades(args.baseline_csv, args.time_column,
                          args.direction_column, args.r_column, args.id_column)
     oos_start = utc_ms(args.oos_start, "oos-start")
+    max_age_ms = args.max_age_minutes * 60_000
     events, tick_count, bar_count = asyncio.run(replay_events(
         args.db_path, trades, args.source_id, args.instrument,
-        args.timeframe_minutes * 60_000))
+        args.timeframe_minutes * 60_000, max_age_ms))
     index = event_index(events)
-    max_age_ms = args.max_age_minutes * 60_000
 
     diagnostic_rows = []
     selected_by_detector = {name: set() for name in DETECTORS}
