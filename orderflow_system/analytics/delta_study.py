@@ -47,6 +47,25 @@ def _bootstrap_ci(values: list[float], samples: int, seed: int) -> tuple[Optiona
     return means[low_index], means[high_index]
 
 
+def _paired_delta_ci(
+    baseline: list[BaselineTrade], selected_ids: set[str], samples: int, seed: int
+) -> tuple[Optional[float], Optional[float]]:
+    if len(baseline) < 2 or samples <= 0:
+        return None, None
+    rng = random.Random(seed)
+    n = len(baseline)
+    deltas: list[float] = []
+    for _ in range(samples):
+        draw = rng.choices(baseline, k=n)
+        selected = [float(trade.r_multiple) for trade in draw if trade.trade_id in selected_ids]
+        if selected:
+            deltas.append(mean(selected) - mean(float(trade.r_multiple) for trade in draw))
+    if len(deltas) < max(20, int(samples * 0.8)):
+        return None, None
+    deltas.sort()
+    return deltas[int(0.025 * (len(deltas) - 1))], deltas[int(0.975 * (len(deltas) - 1))]
+
+
 def _metrics(name: str, trades: list[BaselineTrade], *,
              bootstrap_samples: int, seed: int) -> OverlayMetrics:
     ordered = sorted(trades, key=lambda trade: (trade.timestamp_ms, trade.trade_id))
@@ -155,9 +174,12 @@ def compare_delta_overlays(
         "overlays": {},
     }
     baseline_periods = {"full": baseline_full}
+    baseline_trade_periods = {"full": trades}
     if oos_start_ms is not None:
         baseline_development = [trade for trade in trades if trade.timestamp_ms < oos_start_ms]
         baseline_oos = [trade for trade in trades if trade.timestamp_ms >= oos_start_ms]
+        baseline_trade_periods["development"] = baseline_development
+        baseline_trade_periods["out_of_sample"] = baseline_oos
         baseline_periods["development"] = asdict(_metrics(
             "baseline", baseline_development, bootstrap_samples=bootstrap_samples, seed=seed + 1000))
         baseline_periods["out_of_sample"] = asdict(_metrics(
@@ -165,17 +187,26 @@ def compare_delta_overlays(
         result["baseline_development"] = baseline_periods["development"]
         result["baseline_out_of_sample"] = baseline_periods["out_of_sample"]
 
-    def comparison(overlay: dict[str, object], baseline: dict[str, object]) -> dict[str, Optional[float]]:
+    def comparison(
+        overlay: dict[str, object], baseline: dict[str, object],
+        overlay_trades: list[BaselineTrade], baseline_trades: list[BaselineTrade],
+        bootstrap_seed: int,
+    ) -> dict[str, Optional[float]]:
         base_count = int(baseline["trades"])
         overlay_count = int(overlay["trades"])
         base_expectancy = baseline["expectancy_r"]
         overlay_expectancy = overlay["expectancy_r"]
+        ci_low, ci_high = _paired_delta_ci(
+            baseline_trades, {trade.trade_id for trade in overlay_trades},
+            bootstrap_samples, bootstrap_seed)
         return {
             "trade_retention_pct": (overlay_count / base_count * 100.0) if base_count else None,
             "delta_expectancy_r": (
                 float(overlay_expectancy) - float(base_expectancy)
                 if overlay_expectancy is not None and base_expectancy is not None else None),
             "delta_net_r": float(overlay["net_r"]) - float(baseline["net_r"]),
+            "paired_delta_expectancy_ci95_low": ci_low,
+            "paired_delta_expectancy_ci95_high": ci_high,
         }
 
     overlays: dict[str, object] = {}
@@ -185,7 +216,9 @@ def compare_delta_overlays(
             name, selected, bootstrap_samples=bootstrap_samples, seed=seed + offset))
         item: dict[str, object] = {
             "full": full,
-            "full_vs_baseline": comparison(full, baseline_periods["full"]),
+            "full_vs_baseline": comparison(
+                full, baseline_periods["full"], selected, baseline_trade_periods["full"],
+                seed + offset + 3000),
         }
         if oos_start_ms is not None:
             development = [trade for trade in selected if trade.timestamp_ms < oos_start_ms]
@@ -196,10 +229,12 @@ def compare_delta_overlays(
                 name, out_of_sample, bootstrap_samples=bootstrap_samples, seed=seed + offset + 2000))
             item["development"] = development_metrics
             item["development_vs_baseline"] = comparison(
-                development_metrics, baseline_periods["development"])
+                development_metrics, baseline_periods["development"], development,
+                baseline_trade_periods["development"], seed + offset + 4000)
             item["out_of_sample"] = oos_metrics
             item["out_of_sample_vs_baseline"] = comparison(
-                oos_metrics, baseline_periods["out_of_sample"])
+                oos_metrics, baseline_periods["out_of_sample"], out_of_sample,
+                baseline_trade_periods["out_of_sample"], seed + offset + 5000)
         overlays[name] = item
     result["overlays"] = overlays
     return result

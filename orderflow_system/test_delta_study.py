@@ -37,6 +37,8 @@ def test_overlay_study_is_paired_no_lookahead_and_direction_matched():
     assert result["overlays"]["delta_surge"]["out_of_sample"]["trades"] == 1
     assert result["baseline_out_of_sample"]["trades"] == 1
     assert result["overlays"]["delta_surge"]["out_of_sample_vs_baseline"]["trade_retention_pct"] == 100.0
+    assert result["overlays"]["delta_flip"]["full_vs_baseline"]["paired_delta_expectancy_ci95_low"] == 0.0
+    assert result["overlays"]["delta_flip"]["full_vs_baseline"]["paired_delta_expectancy_ci95_high"] == 0.0
     assert result["method"].startswith("paired baseline-trade filter")
 
 
