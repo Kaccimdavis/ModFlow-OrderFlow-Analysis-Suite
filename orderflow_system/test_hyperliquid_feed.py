@@ -439,14 +439,14 @@ def test_hip3_live_recorder_skips_local_clock_fallback_timestamps():
 
         frames = [_trades(_trade(coin="xyz:GOLD", side="B", px="2000.12", sz="0.25",
                                  tid=9002, ts=None))]
-        feed, _ws, _ticks, _books, session = await _run_feed(
+        feed, _ws, ticks, _books, session = await _run_feed(
             frames, symbols=("XAUUSDT",), meta=meta, on_source_tick=recorded.append)
         await session.stop()
-        return feed, recorded
+        return feed, recorded, ticks
 
-    feed, recorded = asyncio.run(main())
+    feed, recorded, ticks = asyncio.run(main())
     assert recorded == [], "local receipt time must never be stored as a venue trade timestamp"
-    assert feed.ticks == 1, "legacy live pipeline behavior remains unchanged"
+    assert feed.ticks == 1 and len(ticks) == 1, "legacy live pipeline behavior remains unchanged"
     assert feed._ts_fallback_warned is True
 
 
