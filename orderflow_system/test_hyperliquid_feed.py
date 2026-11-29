@@ -401,6 +401,51 @@ def test_the_symbol_mapping_strips_only_the_quote():
         "the venue's own spelling wins when the listing is known"
 
 
+def test_hip3_gold_maps_internal_xauusdt_to_namespaced_wire_coin():
+    async def main():
+        def meta(dex=None):
+            if dex is None:
+                return LISTING
+            assert dex == "xyz"
+            return _meta([("GOLD", {"szDecimals": 4})])
+
+        frames = [_trades(_trade(coin="xyz:GOLD", px="2000.12", sz="0.25", tid=9001))]
+        feed, ws, ticks, _books, session = await _run_feed(
+            frames, symbols=("XAUUSDT",), meta=meta)
+        await session.stop()
+        return feed, ws, ticks
+
+    feed, ws, ticks = asyncio.run(main())
+    subscriptions = [json.loads(payload)["subscription"] for payload in ws.sent]
+    assert subscriptions == [
+        {"type": "trades", "coin": "xyz:GOLD"},
+        {"type": "l2Book", "coin": "xyz:GOLD"},
+    ]
+    assert len(ticks) == 1 and ticks[0][0] == "XAUUSDT"
+    tick = ticks[0][1]
+    assert tick.side is Side.BUY and tick.trade_id == "9001"
+    assert tick.price == 2000.12 and tick.size == 0.25
+    assert feed.books["XAUUSDT"].coin == "xyz:GOLD"
+    assert feed._price_decimals("xyz:GOLD") == 2
+
+
+def test_hip3_meta_failure_fails_closed_without_subscribing_unknown_coin(caplog):
+    async def main():
+        def meta(dex=None):
+            if dex == "xyz":
+                raise OSError("DEX metadata unavailable")
+            return LISTING
+
+        feed, ws, _ticks, _books, session = await _run_feed(
+            [], symbols=("XAUUSDT",), meta=meta)
+        await session.stop()
+        return feed, ws
+
+    feed, ws = asyncio.run(main())
+    assert ws.sent == []
+    assert feed._coin_symbols == {}
+
+
 def test_the_listing_gate_skips_a_delisted_an_unlisted_and_a_duplicate_coin(caplog):
     caplog.set_level(logging.INFO)
 
