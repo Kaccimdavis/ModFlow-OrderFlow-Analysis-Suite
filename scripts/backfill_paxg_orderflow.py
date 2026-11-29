@@ -17,8 +17,8 @@ from orderflow_system.main import db_path_for_this_process
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--start", type=dt.date.fromisoformat, default=dt.date(2023, 1, 3))
-    parser.add_argument("--end", type=dt.date.fromisoformat, default=dt.date(2026, 11, 26))
+    parser.add_argument("--start", type=dt.date.fromisoformat, default=dt.date(2023, 1, 2))
+    parser.add_argument("--end", type=dt.date.fromisoformat, default=dt.date(2026, 11, 27))
     parser.add_argument("--symbol", default="PAXGUSDT")
     parser.add_argument("--db-path", type=Path, default=None)
     parser.add_argument("--cache-dir", type=Path, default=None)

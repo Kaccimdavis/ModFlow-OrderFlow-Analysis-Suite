@@ -41,7 +41,7 @@ The restart-safe importer writes daily Binance Spot PAXGUSDT aggTrades into the 
 SQLite table and caches the official archive files in the app data directory:
 
 ```powershell
-python scripts/backfill_paxg_orderflow.py --start 2023-01-03 --end 2026-11-26
+python scripts/backfill_paxg_orderflow.py --start 2023-01-02 --end 2026-11-27
 ```
 
 It is safe to rerun: each UTC day is atomically replaced, and downloaded archives are cached.
