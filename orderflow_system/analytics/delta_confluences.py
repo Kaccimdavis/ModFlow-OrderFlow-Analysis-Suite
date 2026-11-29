@@ -110,6 +110,11 @@ def _same_stream(bars: Iterable[DeltaBar]) -> bool:
     return len(identities) <= 1
 
 
+def _strictly_ordered(bars: Iterable[DeltaBar]) -> bool:
+    stamps = [bar.timestamp_ms for bar in bars]
+    return all(left < right for left, right in zip(stamps, stamps[1:]))
+
+
 def detect_delta_flip(history: list[DeltaBar], current: DeltaBar, *,
                       persistence_bars: int = 2,
                       min_delta_pct: float = 0.15) -> Optional[DeltaConfluence]:
@@ -117,7 +122,7 @@ def detect_delta_flip(history: list[DeltaBar], current: DeltaBar, *,
     prior = history[-persistence_bars:]
     if persistence_bars < 2 or len(prior) != persistence_bars:
         return None
-    if not _same_stream([*prior, current]):
+    if not _same_stream([*prior, current]) or not _strictly_ordered([*prior, current]):
         return None
     prior_sign = 1 if prior[0].delta_pct > 0 else -1 if prior[0].delta_pct < 0 else 0
     if not prior_sign or any(
@@ -146,7 +151,7 @@ def detect_delta_surge(history: list[DeltaBar], current: DeltaBar, *,
                        ) -> Optional[DeltaConfluence]:
     """Unusually strong normalized delta versus prior bars, with a volume floor."""
     prior = history[-lookback:]
-    if not _same_stream([*prior, current]):
+    if not _same_stream([*prior, current]) or not _strictly_ordered([*prior, current]):
         return None
     if len(prior) < max(5, min(lookback, 10)):
         return None
@@ -187,7 +192,7 @@ def detect_delta_transition(history: list[DeltaBar], current: DeltaBar, *,
                             min_delta_pct: float = 0.15) -> Optional[DeltaConfluence]:
     """Three-or-more bars of weakening same-side pressure followed by a confirmed reversal."""
     prior = history[-weakening_bars:]
-    if not _same_stream([*prior, current]):
+    if not _same_stream([*prior, current]) or not _strictly_ordered([*prior, current]):
         return None
     if len(prior) != weakening_bars or current.delta_pct == 0:
         return None
@@ -222,7 +227,7 @@ def detect_delta_absorption_candidate(history: list[DeltaBar], current: DeltaBar
                                       ) -> Optional[DeltaConfluence]:
     """High classified aggression with poor price progress/rejection; candidate, not proof."""
     prior = history[-20:]
-    if not _same_stream([*prior, current]):
+    if not _same_stream([*prior, current]) or not _strictly_ordered([*prior, current]):
         return None
     volumes = [b.total_volume for b in prior if b.total_volume > 0]
     if len(volumes) < 5:
