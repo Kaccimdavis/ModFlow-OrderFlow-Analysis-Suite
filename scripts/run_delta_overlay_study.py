@@ -146,9 +146,9 @@ async def _run(args: argparse.Namespace, trades: list[BaselineTrade]) -> dict[st
                 f"No source ticks found for {args.source_id}/{args.instrument}. "
                 "Run the historical source backfill first."
             )
-        if not events:
+        if completed_bar_count == 0:
             raise RuntimeError(
-                "No complete delta confluence events were produced in the baseline window. "
+                "No completed delta bars were produced in the baseline window. "
                 "Check source coverage, timeframe and baseline timestamp range."
             )
 
@@ -159,12 +159,22 @@ async def _run(args: argparse.Namespace, trades: list[BaselineTrade]) -> dict[st
             expected_instrument=args.instrument,
             max_age_ms=max_age_ms,
             oos_start_ms=oos_start_ms,
+            overlay_names=(
+                "delta_flip", "delta_surge", "delta_transition",
+                "delta_absorption_candidate",
+            ),
         )
         result["source_tick_count"] = tick_count
         result["source_first_tick_ms"] = first_tick_ms
         result["source_last_tick_ms"] = last_tick_ms
         result["completed_delta_bars"] = completed_bar_count
-        result["confluence_event_counts"] = dict(Counter(event.name for event in events))
+        event_counts = Counter(event.name for event in events)
+        result["confluence_event_counts"] = {
+            name: event_counts.get(name, 0) for name in (
+                "delta_flip", "delta_surge", "delta_transition",
+                "delta_absorption_candidate",
+            )
+        }
         result["timeframe_ms"] = timeframe_ms
         result["baseline_trade_count"] = len(trades)
         return result

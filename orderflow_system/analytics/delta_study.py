@@ -87,6 +87,7 @@ def compare_delta_overlays(
     oos_start_ms: Optional[int] = None,
     bootstrap_samples: int = 2_000,
     seed: int = 42,
+    overlay_names: Optional[Iterable[str]] = None,
 ) -> dict[str, object]:
     """Filter an unchanged baseline trade list by each delta reading independently.
 
@@ -141,7 +142,7 @@ def compare_delta_overlays(
         age = int(trade.timestamp_ms) - times[index]
         return 0 <= age <= max_age_ms
 
-    names = sorted({event.name for event in events})
+    names = sorted({event.name for event in events} | set(overlay_names or ()))
     baseline_full = asdict(_metrics(
         "baseline", trades, bootstrap_samples=bootstrap_samples, seed=seed))
     result: dict[str, object] = {

@@ -40,6 +40,15 @@ def test_overlay_study_is_paired_no_lookahead_and_direction_matched():
     assert result["method"].startswith("paired baseline-trade filter")
 
 
+def test_overlay_study_reports_zero-trade_variants_when_no_events_fire():
+    trades = [BaselineTrade("t1", 1_000, "BUY", 1.0)]
+    result = compare_delta_overlays(
+        trades, [], expected_source_id=SOURCE, expected_instrument=INSTRUMENT,
+        overlay_names=("delta_flip", "delta_surge"), bootstrap_samples=100)
+    assert result["overlays"]["delta_flip"]["full"]["trades"] == 0
+    assert result["overlays"]["delta_surge"]["full"]["trades"] == 0
+
+
 def test_overlay_study_rejects_wrong_source_or_instrument():
     trades = [BaselineTrade("t1", 1_000, "BUY", 1.0)]
     wrong = DeltaConfluence(
