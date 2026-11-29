@@ -110,19 +110,32 @@ def _same_stream(bars: Iterable[DeltaBar]) -> bool:
     return len(identities) <= 1
 
 
-def detect_delta_flip(previous: DeltaBar, current: DeltaBar,
-                      *, min_delta_pct: float = 0.15) -> Optional[DeltaConfluence]:
-    """One-bar aggressor-pressure reversal with a normalized magnitude floor."""
-    if not _same_stream((previous, current)):
+def detect_delta_flip(history: list[DeltaBar], current: DeltaBar, *,
+                      persistence_bars: int = 2,
+                      min_delta_pct: float = 0.15) -> Optional[DeltaConfluence]:
+    """Confirmed aggressor-pressure reversal after persistent prior-side delta."""
+    prior = history[-persistence_bars:]
+    if persistence_bars < 2 or len(prior) != persistence_bars:
         return None
-    if abs(previous.delta_pct) < min_delta_pct or abs(current.delta_pct) < min_delta_pct:
+    if not _same_stream([*prior, current]):
         return None
-    if previous.delta_pct * current.delta_pct >= 0:
+    prior_sign = 1 if prior[0].delta_pct > 0 else -1 if prior[0].delta_pct < 0 else 0
+    if not prior_sign or any(
+        (1 if bar.delta_pct > 0 else -1 if bar.delta_pct < 0 else 0) != prior_sign
+        or abs(bar.delta_pct) < min_delta_pct for bar in prior
+    ):
+        return None
+    if current.delta_pct * prior_sign >= 0 or abs(current.delta_pct) < min_delta_pct:
         return None
     direction = "BUY" if current.delta_pct > 0 else "SELL"
+    price_direction = "BUY" if current.close > current.open else (
+        "SELL" if current.close < current.open else "")
+    if price_direction != direction:
+        return None
     return DeltaConfluence("delta_flip", direction, current.timestamp_ms, current.delta,
                            current.delta_pct, current.total_volume,
-                           {"previous_delta_pct": previous.delta_pct,
+                           {"prior_persistence_bars": persistence_bars,
+                            "prior_delta_pct": prior[-1].delta_pct,
                             "current_delta_pct": current.delta_pct})
 
 
@@ -147,7 +160,12 @@ def detect_delta_surge(history: list[DeltaBar], current: DeltaBar, *,
     median_volume = median(volumes)
     if abs(current.delta_pct) < threshold or current.total_volume < median_volume * min_volume_multiple:
         return None
-    return DeltaConfluence("delta_surge", "BUY" if current.delta > 0 else "SELL",
+    direction = "BUY" if current.delta > 0 else "SELL"
+    price_direction = "BUY" if current.close > current.open else (
+        "SELL" if current.close < current.open else "")
+    if price_direction != direction:
+        return None
+    return DeltaConfluence("delta_surge", direction,
                            current.timestamp_ms, current.delta, current.delta_pct,
                            current.total_volume,
                            {"normalized_delta_threshold": threshold,
@@ -172,7 +190,12 @@ def detect_delta_transition(history: list[DeltaBar], current: DeltaBar, *,
         return None
     if current.delta_pct * signs[0] >= 0 or abs(current.delta_pct) < min_delta_pct:
         return None
-    return DeltaConfluence("delta_transition", "BUY" if current.delta > 0 else "SELL",
+    direction = "BUY" if current.delta > 0 else "SELL"
+    price_direction = "BUY" if current.close > current.open else (
+        "SELL" if current.close < current.open else "")
+    if price_direction != direction:
+        return None
+    return DeltaConfluence("delta_transition", direction,
                            current.timestamp_ms, current.delta, current.delta_pct,
                            current.total_volume,
                            {"weakening_bars": weakening_bars,

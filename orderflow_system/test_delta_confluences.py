@@ -48,11 +48,14 @@ def test_aggregation_refuses_mixed_sources_and_proxy_classification():
         aggregate_source_ticks([one])
 
 
-def test_delta_flip_requires_opposite_normalized_delta():
-    previous, current = _bar(0, 0.25), _bar(60_000, -0.30)
-    reading = detect_delta_flip(previous, current)
+def test_delta_flip_requires_persistent_prior_pressure_and_price_confirmation():
+    history = [_bar(0, 0.25), _bar(60_000, 0.22)]
+    current = _bar(120_000, -0.30, open_=100.5, close=99.5)
+    reading = detect_delta_flip(history, current)
     assert reading and reading.direction == "SELL"
-    assert detect_delta_flip(previous, _bar(60_000, -0.05)) is None
+    assert detect_delta_flip(history[:1], current) is None
+    assert detect_delta_flip(history, _bar(120_000, -0.05, open_=100.5, close=99.5)) is None
+    assert detect_delta_flip(history, _bar(120_000, -0.30)) is None
 
 
 def test_delta_surge_uses_prior_robust_distribution_and_volume():
@@ -60,11 +63,12 @@ def test_delta_surge_uses_prior_robust_distribution_and_volume():
     reading = detect_delta_surge(history, _bar(12 * 60_000, 0.65, 130.0))
     assert reading and reading.direction == "BUY"
     assert detect_delta_surge(history, _bar(12 * 60_000, 0.65, 50.0)) is None
+    assert detect_delta_surge(history, _bar(12 * 60_000, 0.65, 130.0, open_=101.0, close=100.0)) is None
 
 
 def test_delta_transition_requires_weakening_then_reversal():
     history = [_bar(0, 0.55), _bar(60_000, 0.35), _bar(120_000, 0.20)]
-    reading = detect_delta_transition(history, _bar(180_000, -0.30))
+    reading = detect_delta_transition(history, _bar(180_000, -0.30, open_=100.5, close=99.5))
     assert reading and reading.direction == "SELL"
     assert detect_delta_transition([_bar(0, 0.2), _bar(60_000, 0.3), _bar(120_000, 0.1)],
                                    _bar(180_000, -0.3)) is None
