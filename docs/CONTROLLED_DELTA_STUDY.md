@@ -47,7 +47,9 @@ proxy) to convert the naive broker timestamps to UTC for the next study. Do not 
 This remains an inference from the historical session-close pattern, not a server-side timestamp
 certificate. Before treating a session-filtered result as final, cross-check the current offset
 against the Market Watch clock on the same JustMarkets MT5 account. JustMarkets' client agreement
-defines server time as GMT+2/GMT+3.
+defines server time as GMT+2/GMT+3. Applying the explicit converter in `orderflow_system/analytics/broker_time.py` to all
+1,381,157 rows produces a monotonic UTC series from 2023-01-02 23:00 through 2026-11-26 09:25,
+with zero duplicate UTC timestamps and no observations in the ambiguous/nonexistent DST hour.
 
 ## Building the historical aggressor-flow dataset
 
