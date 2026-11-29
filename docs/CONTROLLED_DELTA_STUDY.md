@@ -82,8 +82,8 @@ or broker candles.
 This is a paired filter study: each overlay keeps the baseline trade's original entry, exit, stop,
 target, costs and realized R. It does not invent replacement trades or alter exits. The report
 compares the full baseline with each detector independently, including development/OOS splits
-when `--oos-start` is supplied, trade retention, expectancy change, PF, net R, max drawdown and a
-bootstrap 95% expectancy interval. The output is written to
+when `--oos-start` is supplied, trade retention, expectancy change, PF, net R, max drawdown, a
+bootstrap 95% expectancy interval and a paired bootstrap interval for expectancy lift versus baseline. The output is written to
 `backtest/out/delta-overlay-study.json`.
 
 ## The actual MTF baseline is a separate reference
