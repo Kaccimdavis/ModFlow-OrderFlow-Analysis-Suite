@@ -65,6 +65,23 @@ The import can take time because it processes one daily archive at a time. Do no
 unimported day as zero volume; check the imported tick count and date coverage before running a
 study.
 
+## The actual MTF baseline is a separate reference
+
+The available historical `summary.json` records the original MTF configuration:
+1H trend + 15M key level + 5M entry with swing targets; London-UK session only; 2R target;
+30-minute cooldown; 0.1 price-unit slippage; VWAP stop; 24-hour expiry; no order-flow input.
+It contains 441 trades (180 wins, 261 losses, 1 expired), 40.68% win rate, +0.0912R expectancy,
+PF 1.147, +40.232R net and 18.905R maximum drawdown. Its 95% expectancy interval is
+[-0.0427R, +0.2299R], which includes zero. Treat this as a historical reference, not proof of a
+statistically established edge. It is London-only, so it is not directly comparable to a
+London+New York configuration without a controlled rerun.
+
+The summary file contains aggregate metrics only; its corresponding 441-row trade export is not
+available in the current project files. Do not substitute `trades-all.csv`: that is a separate
+1,971-trade run with approximately -0.111R total and a different configuration. A valid delta
+overlay test needs the exact per-trade timestamps/directions from the 441-trade run, or a clean
+rerun of the MTF baseline on the current M1 dataset with the intended sessions and costs.
+
 ## What the prior study proves — and does not prove
 
 It proves only that the tested candle-derived proxy conditions did not improve that particular exploratory baseline under those assumptions.
