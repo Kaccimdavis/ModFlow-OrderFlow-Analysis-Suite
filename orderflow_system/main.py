@@ -621,13 +621,15 @@ class OrderflowSystem:
             await self._flush_source_ticks()
 
     async def _flush_source_ticks(self) -> None:
-        if not self._source_tick_buffer or self.source_tick_store is None:
+        buffer = getattr(self, "_source_tick_buffer", None)
+        store = getattr(self, "source_tick_store", None)
+        if not buffer or store is None:
             return
-        batch = self._source_tick_buffer
+        batch = buffer
         self._source_tick_buffer = []
         self._source_tick_last_flush = time.monotonic()
         try:
-            await self.source_tick_store.insert_batch(batch)
+            await store.insert_batch(batch)
         except Exception as exc:  # noqa: BLE001 — keep the market feed alive
             self._source_tick_buffer = batch + self._source_tick_buffer
             overflow = max(0, len(self._source_tick_buffer) - self._source_tick_buffer_limit)
