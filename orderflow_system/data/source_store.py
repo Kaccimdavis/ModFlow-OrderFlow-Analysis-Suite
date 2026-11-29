@@ -94,8 +94,12 @@ class SourceTickStore:
                 raise ValueError("source, venue, market and instrument are required")
             if tick.side not in (Side.BUY, Side.SELL):
                 raise ValueError("aggressor side must be BUY or SELL")
-            if not tick.trade_id:
+            if not str(tick.trade_id).strip():
                 raise ValueError("source ticks require a stable trade ID")
+            if tick.replay:
+                raise ValueError("replay-derived ticks must not be persisted as source data")
+            if int(tick.timestamp_ms) <= 0:
+                raise ValueError("source tick timestamp must be a positive epoch-millisecond value")
             if tick.classification != "exchange_aggressor":
                 raise ValueError("source ticks must carry verified exchange-aggressor classification")
             if tick.data_origin not in ("historical_archive", "live_stream"):

@@ -142,6 +142,26 @@ def test_failed_binance_day_rolls_back_the_window_replacement(tmp_path: Path, mo
     asyncio.run(run())
 
 
+def test_source_store_rejects_replay_rows_and_invalid_timestamps(tmp_path: Path):
+    async def run():
+        store = SourceTickStore(str(tmp_path / "ticks.db"))
+        await store.connect()
+        try:
+            replay = SourceTick("binance:spot:aggTrades", "binance", "spot", "PAXGUSDT",
+                                START_MS, 2000.0, 1.0, Side.BUY, "replay-1", replay=True)
+            with pytest.raises(ValueError, match="replay-derived"):
+                await store.insert_batch([replay])
+            invalid_time = SourceTick("binance:spot:aggTrades", "binance", "spot", "PAXGUSDT",
+                                      0, 2000.0, 1.0, Side.BUY, "bad-time")
+            with pytest.raises(ValueError, match="timestamp"):
+                await store.insert_batch([invalid_time])
+            assert await store.count("binance:spot:aggTrades", "PAXGUSDT",
+                                     START_MS, END_MS) == 0
+        finally:
+            await store.close()
+    asyncio.run(run())
+
+
 def test_same_millisecond_numeric_trade_ids_replay_in_venue_order(tmp_path: Path):
     async def run():
         store = SourceTickStore(str(tmp_path / "ticks.db"))
