@@ -62,6 +62,9 @@ HYPERLIQUID_REST = "https://api.hyperliquid.xyz/info"     # one endpoint, POST {
 #: contains "USD"), so stripping one is unambiguous. Longest first — USDT before USD.
 QUOTE_SUFFIXES = ("USDT", "USDC", "USD")
 
+#: Explicit HIP-3 aliases. Internal suite symbols stay stable; wire symbols include the DEX.
+HYPERLIQUID_SYMBOL_MAP = {"XAUUSDT": "xyz:GOLD"}
+
 #: The venue's l2Book depth: 20 levels per side, replaced whole on each push. A cap, not a policy —
 #: nothing deeper is ever sent, so anything past it is a malformed frame, not a deeper book.
 MAX_LEVELS = 20
@@ -336,22 +339,43 @@ class HyperliquidFeed:
             return
         universe: dict[str, int] = {}
         delisted: set[str] = set()
-        for entry in (meta.get("universe") if isinstance(meta, dict) else None) or []:
-            if not isinstance(entry, dict) or not entry.get("name"):
-                continue
-            name = str(entry["name"])
-            if entry.get("isDelisted"):
-                delisted.add(name)
-                continue
+
+        def absorb(payload: Any, namespace: str = "") -> None:
+            entries = (payload.get("universe") if isinstance(payload, dict) else None) or []
+            for entry in entries:
+                if not isinstance(entry, dict) or not entry.get("name"):
+                    continue
+                name = str(entry["name"])
+                key = f"{namespace}:{name}" if namespace else name
+                if entry.get("isDelisted"):
+                    delisted.add(key)
+                    continue
+                try:
+                    universe[key] = int(entry.get("szDecimals") or 0)
+                except (TypeError, ValueError):
+                    continue
+
+        absorb(meta)
+        dexes = {
+            HYPERLIQUID_SYMBOL_MAP[symbol].split(":", 1)[0]
+            for symbol in self.symbols
+            if symbol in HYPERLIQUID_SYMBOL_MAP and ":" in HYPERLIQUID_SYMBOL_MAP[symbol]
+        }
+        for dex in sorted(dexes):
             try:
-                universe[name] = int(entry.get("szDecimals") or 0)
-            except (TypeError, ValueError):
+                dex_meta = await asyncio.to_thread(self._fetch_meta, dex)
+            except Exception as exc:  # noqa: BLE001 — fail closed for this DEX
+                logger.warning("Hyperliquid HIP-3 meta fetch failed for %s: %s", dex, exc)
                 continue
+            absorb(dex_meta, dex)
         self._universe, self._delisted = universe, delisted
         logger.info("Hyperliquid meta: %d listed coins, %d delisted", len(universe), len(delisted))
 
-    def _fetch_meta(self) -> dict:
-        payload = json.dumps({"type": "meta"}).encode("utf-8")
+    def _fetch_meta(self, dex: Optional[str] = None) -> dict:
+        request = {"type": "meta"}
+        if dex:
+            request["dex"] = str(dex)
+        payload = json.dumps(request).encode("utf-8")
         req = urllib.request.Request(
             self.rest_url, data=payload,
             headers={"Content-Type": "application/json", "User-Agent": "OrderFlow-Analysis-Pro"})
@@ -364,7 +388,7 @@ class HyperliquidFeed:
         claimed: dict[str, str] = {}
         self._coin_symbols = {}
         for symbol in self.symbols:
-            coin = self.to_venue_symbol(symbol, universe=self._universe or None)
+            coin = HYPERLIQUID_SYMBOL_MAP.get(symbol) or self.to_venue_symbol(symbol, universe=self._universe or None)
             if not coin:
                 logger.warning("Hyperliquid: %s has no coin on this venue — not subscribing it",
                                symbol)
@@ -615,6 +639,24 @@ class HyperliquidFeed:
         listed = {str(entry["name"]): entry for entry in (meta.get("universe") or []) or []
                   if isinstance(entry, dict) and entry.get("name")}
         for symbol in wanted:
+            mapped = HYPERLIQUID_SYMBOL_MAP.get(symbol)
+            if mapped and ":" in mapped:
+                dex, coin = mapped.split(":", 1)
+                try:
+                    payload = json.dumps({"type": "meta", "dex": dex}).encode("utf-8")
+                    req = urllib.request.Request(
+                        rest_url, data=payload,
+                        headers={"Content-Type": "application/json", "User-Agent": "OrderFlow-Analysis-Pro"})
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        dex_meta = json.loads(resp.read().decode("utf-8"))
+                    dex_listed = {str(entry["name"]): entry
+                                  for entry in (dex_meta.get("universe") or []) or []
+                                  if isinstance(entry, dict) and entry.get("name")}
+                    entry = dex_listed.get(coin)
+                    wanted[symbol] = bool(entry) and not entry.get("isDelisted")
+                except Exception as exc:  # noqa: BLE001 — unknown is not tradable
+                    logger.warning("Hyperliquid HIP-3 symbol validation failed for %s: %s", mapped, exc)
+                continue
             coin = HyperliquidFeed.to_venue_symbol(symbol, universe=listed)
             entry = listed.get(coin)
             wanted[symbol] = bool(entry) and not entry.get("isDelisted")
