@@ -6,7 +6,7 @@ The four delta readings must be tested as independent evidence, not assigned lar
 
 ## Prior study: what was actually tested
 
-Dataset: `Freyr_XAUUSD_M1(1).csv`, JustMarkets `XAUUSD.m`, 1,381,157 M1 rows from 2023-01-03 01:00 through 2026-11-26 11:25 (broker-server timestamps). The study aggregated these to 275,886 five-minute bars. The MT5 file had zero real_volume throughout; tick_volume is tick count, not buy/sell aggressor volume.
+Dataset: `Freyr_XAUUSD_M1(1).csv`, JustMarkets `XAUUSD.m`, 1,381,157 M1 rows from 2023-01-03 01:00 through 2026-11-26 11:25 (broker-server timestamps). The study aggregated these to 275,886 five-minute bars. The MT5 file had zero real_volume throughout; tick_volume is tick count, not buy/sell aggressor volume. A direct integrity scan found no invalid timestamps, duplicate timestamps, non-monotonic rows or invalid OHLC rows. It did find 1,262 gaps longer than one minute (the largest was 4,444 minutes); these are not to be forward-filled into synthetic execution bars.
 
 The study reconstructed delta using candle close-location/body-polarity proxies. Its baseline B0 was 1H EMA20/EMA50 trend plus aligned 5M candle direction. It was an exploratory control, not the user's original 1H trend + 15M swing + 5M reaction strategy.
 
@@ -34,6 +34,20 @@ The OOS expectancy was -0.017R for B0, -0.033R for B1, -0.038R for B2, -0.037R f
 The event study also did not show a robust directional edge: the four individual candle-derived readings generally produced directional hit rates near 49–50%, with mostly negative mean forward movement at 15, 30, 60 and 120 minutes. The 1H EMA trend + aligned 5M candle control was stronger in that study, with 50.2–50.9% directional hit rates and positive mean forward movement. That is a diagnostic result, not a deployable strategy.
 
 A separate previously recorded 1H trend + 15M swing + 5M reaction test was reported as 441 trades, 40.7% win rate, +0.09R expectancy, PF 1.15, +40.23R net and 18.91R max drawdown. It used no delta filter and a different strategy definition, so it must not be compared directly to B0–B4.
+
+## Building the historical aggressor-flow dataset
+
+The restart-safe importer writes daily Binance Spot PAXGUSDT aggTrades into the source-isolated
+SQLite table and caches the official archive files in the app data directory:
+
+```powershell
+python scripts/backfill_paxg_orderflow.py --start 2023-01-03 --end 2026-11-26
+```
+
+It is safe to rerun: each UTC day is atomically replaced, and downloaded archives are cached.
+The import can take time because it processes one daily archive at a time. Do not interpret an
+unimported day as zero volume; check the imported tick count and date coverage before running a
+study.
 
 ## What the prior study proves — and does not prove
 
