@@ -184,8 +184,7 @@ def test_source_tick_requires_stable_identity(tmp_path: Path):
 
 
 def test_strict_archive_parser_rejects_malformed_rows_instead_of_committing_partial_history(tmp_path: Path):
-    payload = _archive([("301", "2000", "0.2", START_MS + 100, False)])
-    malformed = payload.replace(b"301,2000,0.2,301,301,", b"bad-id,2000,0.2,301,301,")
+    malformed = _archive([("bad-id", "2000", "0.2", START_MS + 100, False)])
     zip_path = sb.archive.cache_path("PAXGUSDT", DAY, tmp_path, market="spot")
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     zip_path.write_bytes(malformed)
