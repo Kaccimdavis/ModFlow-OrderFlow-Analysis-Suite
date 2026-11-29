@@ -30,6 +30,7 @@ class DeltaBar:
     sell_volume: float
     tick_count: int
     price_delta: dict[float, float] = field(default_factory=dict)
+    start_timestamp_ms: int = 0
 
     @property
     def delta(self) -> float:
@@ -65,8 +66,9 @@ class DeltaConfluence:
     evidence: dict[str, float | int | str]
 
 
-def aggregate_source_ticks(ticks: Iterable[SourceTick], timeframe_ms: int = 60_000) -> list[DeltaBar]:
-    """Aggregate one source/instrument's classified prints into UTC-aligned bars."""
+def aggregate_source_ticks(ticks: Iterable[SourceTick], timeframe_ms: int = 60_000,
+                           *, end_ms: Optional[int] = None) -> list[DeltaBar]:
+    """Aggregate UTC bars; omit the final bucket unless end_ms confirms it has closed."""
     if timeframe_ms <= 0:
         raise ValueError("timeframe_ms must be positive")
     def trade_order(tick: SourceTick) -> tuple[int, int, int | str]:
@@ -91,7 +93,13 @@ def aggregate_source_ticks(ticks: Iterable[SourceTick], timeframe_ms: int = 60_0
         grouped[(int(tick.timestamp_ms) // timeframe_ms) * timeframe_ms].append(tick)
 
     bars = []
-    for stamp, rows in sorted(grouped.items()):
+    stamps = sorted(grouped)
+    for index, stamp in enumerate(stamps):
+        is_closed = index < len(stamps) - 1 or (
+            end_ms is not None and end_ms >= stamp + timeframe_ms)
+        if not is_closed:
+            continue
+        rows = grouped[stamp]
         buy = sum(t.size for t in rows if t.side.value == "buy")
         sell = sum(t.size for t in rows if t.side.value == "sell")
         levels: dict[float, float] = defaultdict(float)
@@ -100,8 +108,9 @@ def aggregate_source_ticks(ticks: Iterable[SourceTick], timeframe_ms: int = 60_0
         prices = [float(t.price) for t in rows]
         bars.append(DeltaBar(
             source_id=identity[0], venue=identity[1], market=identity[2], instrument=identity[3],
-            timestamp_ms=stamp, open=prices[0], high=max(prices), low=min(prices), close=prices[-1],
-            buy_volume=buy, sell_volume=sell, tick_count=len(rows), price_delta=dict(levels)))
+            timestamp_ms=stamp + timeframe_ms, open=prices[0], high=max(prices),
+            low=min(prices), close=prices[-1], buy_volume=buy, sell_volume=sell,
+            tick_count=len(rows), price_delta=dict(levels), start_timestamp_ms=stamp))
     return bars
 
 
@@ -252,9 +261,10 @@ def detect_delta_absorption_candidate(history: list[DeltaBar], current: DeltaBar
 
 
 async def aggregate_source_tick_stream(
-    ticks: AsyncIterable[SourceTick], timeframe_ms: int = 60_000
+    ticks: AsyncIterable[SourceTick], timeframe_ms: int = 60_000, *,
+    end_ms: Optional[int] = None
 ) -> AsyncIterator[DeltaBar]:
-    """Aggregate an already time-ordered source stream using memory bounded to one bar."""
+    """Yield closed UTC bars only; flush the final bar only when end_ms proves closure."""
     if timeframe_ms <= 0:
         raise ValueError("timeframe_ms must be positive")
     identity: Optional[tuple[str, str, str, str]] = None
@@ -284,8 +294,9 @@ async def aggregate_source_tick_stream(
         if bucket is not None and next_bucket != bucket:
             yield DeltaBar(
                 source_id=identity[0], venue=identity[1], market=identity[2], instrument=identity[3],
-                timestamp_ms=bucket, open=opened, high=high, low=low, close=close,
-                buy_volume=buy, sell_volume=sell, tick_count=count, price_delta=dict(levels))
+                timestamp_ms=bucket + timeframe_ms, open=opened, high=high, low=low, close=close,
+                buy_volume=buy, sell_volume=sell, tick_count=count, price_delta=dict(levels),
+                start_timestamp_ms=bucket)
             buy = sell = 0.0
             count = 0
             levels = defaultdict(float)
@@ -307,8 +318,10 @@ async def aggregate_source_tick_stream(
             levels[float(tick.price)] -= float(tick.size)
         count += 1
 
-    if bucket is not None and identity is not None:
+    if (bucket is not None and identity is not None and end_ms is not None
+            and end_ms >= bucket + timeframe_ms):
         yield DeltaBar(
             source_id=identity[0], venue=identity[1], market=identity[2], instrument=identity[3],
-            timestamp_ms=bucket, open=opened, high=high, low=low, close=close,
-            buy_volume=buy, sell_volume=sell, tick_count=count, price_delta=dict(levels))
+            timestamp_ms=bucket + timeframe_ms, open=opened, high=high, low=low, close=close,
+            buy_volume=buy, sell_volume=sell, tick_count=count, price_delta=dict(levels),
+            start_timestamp_ms=bucket)

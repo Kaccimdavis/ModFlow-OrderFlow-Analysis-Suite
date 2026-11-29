@@ -30,9 +30,10 @@ def test_aggregation_uses_classified_aggressor_side_and_utc_buckets():
         _tick(61_000, 2000.0, 2.0, Side.BUY, "b"),
         _tick(10_000, 1999.0, 1.0, Side.SELL, "s"),
         _tick(62_000, 2001.0, 3.0, Side.BUY, "b2"),
-    ], timeframe_ms=60_000)
+    ], timeframe_ms=60_000, end_ms=120_000)
     assert len(bars) == 2
-    assert bars[0].timestamp_ms == 0
+    assert [bar.timestamp_ms for bar in bars] == [60_000, 120_000]
+    assert [bar.start_timestamp_ms for bar in bars] == [0, 60_000]
     assert bars[0].sell_volume == 1.0 and bars[0].delta == -1.0
     assert bars[1].buy_volume == 5.0 and bars[1].delta_pct == 1.0
 
@@ -106,11 +107,13 @@ def test_streaming_aggregation_keeps_memory_bounded_and_emits_closed_bars():
         yield _tick(10_000, 2000.0, 1.0, Side.BUY, "1")
         yield _tick(20_000, 1999.0, 2.0, Side.SELL, "2")
         yield _tick(61_000, 2001.0, 3.0, Side.BUY, "3")
+        yield _tick(121_000, 2002.0, 1.0, Side.BUY, "4")
 
     async def run():
         return [bar async for bar in aggregate_source_tick_stream(source(), timeframe_ms=60_000)]
 
     bars = asyncio.run(run())
     assert len(bars) == 2
+    assert [bar.timestamp_ms for bar in bars] == [60_000, 120_000]
     assert bars[0].buy_volume == 1.0 and bars[0].sell_volume == 2.0
     assert bars[1].buy_volume == 3.0 and bars[1].tick_count == 1
