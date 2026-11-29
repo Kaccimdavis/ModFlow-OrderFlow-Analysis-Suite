@@ -17,6 +17,8 @@ from orderflow_system.data.source_store import SourceTick
 
 @dataclass(frozen=True, slots=True)
 class DeltaBar:
+    """One closed UTC bucket; timestamp_ms is its exclusive close boundary."""
+
     source_id: str
     venue: str
     market: str

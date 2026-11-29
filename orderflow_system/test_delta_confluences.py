@@ -38,6 +38,15 @@ def test_aggregation_uses_classified_aggressor_side_and_utc_buckets():
     assert bars[1].buy_volume == 5.0 and bars[1].delta_pct == 1.0
 
 
+def test_offline_aggregation_omits_unclosed_final_bucket_without_end_bound():
+    bars = aggregate_source_ticks([
+        _tick(10_000, 2000.0, 1.0, Side.BUY, "1"),
+        _tick(61_000, 2001.0, 1.0, Side.SELL, "2"),
+    ], timeframe_ms=60_000)
+    assert len(bars) == 1
+    assert bars[0].timestamp_ms == 60_000
+
+
 def test_aggregation_refuses_mixed_sources_and_proxy_classification():
     one = _tick(1, 2000.0, 1.0, Side.BUY, "1")
     other = SourceTick("hyperliquid:xyz:GOLD", "hyperliquid", "hip3", "XAUUSDT",
