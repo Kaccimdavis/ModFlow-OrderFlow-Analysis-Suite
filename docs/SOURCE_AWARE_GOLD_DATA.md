@@ -55,11 +55,29 @@ SourceTickReplay streams a single source ID and instrument in timestamp/trade-ID
 falls back to candles and never mixes venues. Every yielded SourceTick carries replay=True and
 retains venue/source/classification metadata for the consuming delta engine.
 
+## Live Hyperliquid HIP-3 capture
+
+The Hyperliquid adapter maps the internal instrument `XAUUSDT` to the wire coin `xyz:GOLD`.
+It requests the `xyz` DEX meta separately, keeps the namespace in its listing/delisted keys, and
+subscribes to both `trades` and `l2Book` using the fully qualified wire coin. The internal
+instrument name remains `XAUUSDT` for the existing pipeline.
+
+Every live trade with a stable venue trade ID is passed to the source recorder with the venue's
+taker-side classification (`B` = BUY aggressor, `A` = SELL aggressor), venue timestamp, price,
+size, source ID `hyperliquid:xyz:GOLD`, market `hip3`, and origin `live_stream`. The recorder
+writes batches to the same SQLite database in the separate `source_ticks` table. It uses a
+bounded 10,000-print retry buffer; transient storage failures do not terminate the market-data
+reader, and overflow is counted/logged. Prints without stable IDs are not persisted.
+
+The legacy live feed, candle builder, and signal path remain unchanged. A successful unit/CI test
+proves mapping and callback provenance, but it does not replace a live runtime capture check
+against the venue. Confirm the recorder is receiving current venue prints before using this source
+for live delta analysis.
+
 ## Current boundary
 
-This change establishes isolated storage, historical Binance Spot ingestion, tick-derived
-confluence calculations and source-filtered tick replay. It does not yet wire live Hyperliquid
-recording. The checked-in Hyperliquid adapter currently maps ordinary listed coin symbols and does
-not yet parse the xyz:GOLD HIP-3 namespace. That integration must be implemented and tested
-separately before claiming the requested live Gold source is recording. Do not change the legacy
-feed or signal path as a shortcut.
+The data foundation now includes source-isolated storage, historical Binance Spot ingestion,
+tick-derived confluence calculations, source-filtered replay, and the Hyperliquid HIP-3 Gold
+mapping/recorder path. It does not yet include the controlled strategy comparison or broker
+execution replay. Do not treat PAXGUSDT prices as JustMarkets XAUUSD.m execution prices, and do not
+increase signal weights until the independent comparison is completed.
