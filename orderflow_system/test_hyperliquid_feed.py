@@ -130,7 +130,8 @@ def test_the_venue_depth_is_the_book_cap():
 
 
 # ── the feed ───────────────────────────────────────────────────────────────────────────────────
-async def _run_feed(frames, *, meta=None, symbols=("BTCUSDT",), stale_after_s=10.0, clock=None):
+async def _run_feed(frames, *, meta=None, symbols=("BTCUSDT",), stale_after_s=10.0, clock=None,
+                    on_source_tick=None):
     ticks = []
     books = []
 
@@ -167,7 +168,7 @@ async def _run_feed(frames, *, meta=None, symbols=("BTCUSDT",), stale_after_s=10
 
     kwargs = {"clock": clock} if clock else {}
     feed = HyperliquidFeed(symbols=list(symbols), on_tick=on_tick, on_orderbook=on_book,
-                           stale_after_s=stale_after_s, **kwargs)
+                           stale_after_s=stale_after_s, on_source_tick=on_source_tick, **kwargs)
 
     def default_meta():                                          # no network in tests
         return LISTING
@@ -427,6 +428,34 @@ def test_hip3_gold_maps_internal_xauusdt_to_namespaced_wire_coin():
     assert tick.price == 2000.12 and tick.size == 0.25
     assert feed.books["XAUUSDT"].coin == "xyz:GOLD"
     assert feed._price_decimals("xyz:GOLD") == 2
+
+
+def test_hip3_live_trade_callback_preserves_source_identity_and_aggressor_side():
+    async def main():
+        recorded = []
+
+        def meta(dex=None):
+            return LISTING if dex is None else _meta([("GOLD", {"szDecimals": 4})])
+
+        frames = [_trades(
+            _trade(coin="xyz:GOLD", side="B", px="2000.12", sz="0.25", tid=77),
+            _trade(coin="xyz:GOLD", side="A", px="2000.10", sz="0.50", tid=None),
+        )]
+        feed, _ws, _ticks, _books, session = await _run_feed(
+            frames, symbols=("XAUUSDT",), meta=meta, on_source_tick=recorded.append)
+        await session.stop()
+        return feed, recorded
+
+    feed, recorded = asyncio.run(main())
+    assert len(recorded) == 1, "prints without a stable venue trade ID must not be persisted"
+    tick = recorded[0]
+    assert tick.source_id == "hyperliquid:xyz:GOLD"
+    assert tick.venue == "hyperliquid" and tick.market == "hip3"
+    assert tick.instrument == "XAUUSDT"
+    assert tick.side is Side.BUY and tick.trade_id == "77"
+    assert tick.classification == "exchange_aggressor"
+    assert tick.data_origin == "live_stream"
+    assert feed.source_record_failures == 0
 
 
 def test_hip3_meta_failure_fails_closed_without_subscribing_unknown_coin(caplog):
