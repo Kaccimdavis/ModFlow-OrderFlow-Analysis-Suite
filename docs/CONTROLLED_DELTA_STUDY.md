@@ -6,7 +6,7 @@ The four delta readings must be tested as independent evidence, not assigned lar
 
 ## Prior study: what was actually tested
 
-Dataset: `Freyr_XAUUSD_M1(1).csv`, JustMarkets `XAUUSD.m`, 1,381,157 M1 rows from 2023-01-03 01:00 through 2026-11-26 11:25 (broker-server timestamps). The study aggregated these to 275,886 five-minute bars. The MT5 file had zero real_volume throughout; tick_volume is tick count, not buy/sell aggressor volume. A direct integrity scan found no invalid timestamps, duplicate timestamps, non-monotonic rows or invalid OHLC rows. It did find 1,262 gaps longer than one minute (the largest was 4,444 minutes); these are not to be forward-filled into synthetic execution bars.
+Dataset: `Freyr_XAUUSD_M1(1).csv`, JustMarkets `XAUUSD.m`, 1,381,157 M1 rows from 2023-01-03 01:00 through 2026-11-26 11:25 (broker-server timestamps). The study aggregated these to 275,886 five-minute bars. The MT5 file had zero real_volume throughout; tick_volume is tick count, not buy/sell aggressor volume. A direct integrity scan found no invalid timestamps, duplicate timestamps, non-monotonic rows or invalid OHLC rows. It did find 1,262 gaps longer than one minute (the largest was 4,444 minutes); these are not to be forward-filled into synthetic execution bars. A weekend-close audit found 199 Friday closes; 193 matched the New York 16:56–16:58 close when the server clock was treated as GMT+2 or GMT+3 (78 winter GMT+2 observations and 115 summer GMT+3 observations). The six exceptions were US holiday early closes. The observed offset switches match the European DST calendar (last Sundays of March and October), supporting an EET/EEST-style server clock.
 
 The study reconstructed delta using candle close-location/body-polarity proxies. Its baseline B0 was 1H EMA20/EMA50 trend plus aligned 5M candle direction. It was an exploratory control, not the user's original 1H trend + 15M swing + 5M reaction strategy.
 
@@ -34,6 +34,20 @@ The OOS expectancy was -0.017R for B0, -0.033R for B1, -0.038R for B2, -0.037R f
 The event study also did not show a robust directional edge: the four individual candle-derived readings generally produced directional hit rates near 49–50%, with mostly negative mean forward movement at 15, 30, 60 and 120 minutes. The 1H EMA trend + aligned 5M candle control was stronger in that study, with 50.2–50.9% directional hit rates and positive mean forward movement. That is a diagnostic result, not a deployable strategy.
 
 A separate previously recorded 1H trend + 15M swing + 5M reaction test was reported as 441 trades, 40.7% win rate, +0.09R expectancy, PF 1.15, +40.23R net and 18.91R max drawdown. It used no delta filter and a different strategy definition, so it must not be compared directly to B0–B4.
+
+## Broker timestamp conversion
+
+The earlier exploratory study did not apply a London/NY filter because the MT5 timestamps had no
+timezone metadata. A subsequent weekend-close audit of the actual CSV provides a strong
+data-derived estimate: JustMarkets server time is GMT+2 in winter and GMT+3 in summer, switching
+on the European DST dates. Use the `Europe/Athens` IANA timezone rules (as an EET/EEST offset
+proxy) to convert the naive broker timestamps to UTC for the next study. Do not apply a fixed
+`+2` or `+3` offset across the whole history.
+
+This remains an inference from the historical session-close pattern, not a server-side timestamp
+certificate. Before treating a session-filtered result as final, cross-check the current offset
+against the Market Watch clock on the same JustMarkets MT5 account. JustMarkets' client agreement
+defines server time as GMT+2/GMT+3.
 
 ## Building the historical aggressor-flow dataset
 
