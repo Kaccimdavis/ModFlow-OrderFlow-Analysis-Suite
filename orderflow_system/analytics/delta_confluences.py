@@ -32,7 +32,7 @@ class DeltaBar:
     sell_volume: float
     tick_count: int
     price_delta: dict[float, float] = field(default_factory=dict)
-    start_timestamp_ms: int = 0
+    start_timestamp_ms: Optional[int] = None
 
     @property
     def delta(self) -> float:
@@ -122,8 +122,15 @@ def _same_stream(bars: Iterable[DeltaBar]) -> bool:
 
 
 def _strictly_ordered(bars: Iterable[DeltaBar]) -> bool:
-    stamps = [bar.timestamp_ms for bar in bars]
-    return all(left < right for left, right in zip(stamps, stamps[1:]))
+    rows = list(bars)
+    if not all(left.timestamp_ms < right.timestamp_ms
+               for left, right in zip(rows, rows[1:])):
+        return False
+    return all(
+        left.start_timestamp_ms is None or right.start_timestamp_ms is None
+        or left.timestamp_ms == right.start_timestamp_ms
+        for left, right in zip(rows, rows[1:])
+    )
 
 
 def detect_delta_flip(history: list[DeltaBar], current: DeltaBar, *,

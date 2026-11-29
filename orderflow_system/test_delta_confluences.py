@@ -58,6 +58,19 @@ def test_aggregation_refuses_mixed_sources_and_proxy_classification():
         aggregate_source_ticks([one])
 
 
+def test_persistence_detectors_reject_gaps_between_real_aggregated_bars():
+    first = DeltaBar("binance:spot:aggTrades", "binance", "spot", "PAXGUSDT",
+                     60_000, 100.0, 101.0, 99.0, 100.5, 60.0, 40.0, 20,
+                     start_timestamp_ms=0)
+    second = DeltaBar("binance:spot:aggTrades", "binance", "spot", "PAXGUSDT",
+                      180_000, 100.0, 101.0, 99.0, 100.5, 60.0, 40.0, 20,
+                      start_timestamp_ms=120_000)
+    current = DeltaBar("binance:spot:aggTrades", "binance", "spot", "PAXGUSDT",
+                       240_000, 100.5, 101.0, 99.0, 99.5, 40.0, 60.0, 20,
+                       start_timestamp_ms=180_000)
+    assert detect_delta_flip([first, second], current) is None
+
+
 def test_delta_flip_requires_persistent_prior_pressure_and_price_confirmation():
     history = [_bar(0, 0.25), _bar(60_000, 0.22)]
     current = _bar(120_000, -0.30, open_=100.5, close=99.5)
