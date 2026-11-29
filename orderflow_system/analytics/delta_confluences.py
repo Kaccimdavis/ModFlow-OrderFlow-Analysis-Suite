@@ -66,6 +66,10 @@ class DeltaConfluence:
     delta_pct: float
     total_volume: float
     evidence: dict[str, float | int | str]
+    source_id: str = ""
+    venue: str = ""
+    market: str = ""
+    instrument: str = ""
 
 
 def aggregate_source_ticks(ticks: Iterable[SourceTick], timeframe_ms: int = 60_000,
@@ -155,11 +159,13 @@ def detect_delta_flip(history: list[DeltaBar], current: DeltaBar, *,
         "SELL" if current.close < current.open else "")
     if price_direction != direction:
         return None
-    return DeltaConfluence("delta_flip", direction, current.timestamp_ms, current.delta,
-                           current.delta_pct, current.total_volume,
-                           {"prior_persistence_bars": persistence_bars,
-                            "prior_delta_pct": prior[-1].delta_pct,
-                            "current_delta_pct": current.delta_pct})
+    return DeltaConfluence(
+        "delta_flip", direction, current.timestamp_ms, current.delta, current.delta_pct,
+        current.total_volume,
+        {"prior_persistence_bars": persistence_bars,
+         "prior_delta_pct": prior[-1].delta_pct,
+         "current_delta_pct": current.delta_pct},
+        current.source_id, current.venue, current.market, current.instrument)
 
 
 def detect_delta_surge(history: list[DeltaBar], current: DeltaBar, *,
@@ -195,13 +201,14 @@ def detect_delta_surge(history: list[DeltaBar], current: DeltaBar, *,
         "SELL" if current.close < current.open else "")
     if price_direction != direction:
         return None
-    return DeltaConfluence("delta_surge", direction,
-                           current.timestamp_ms, current.delta, current.delta_pct,
-                           current.total_volume,
-                           {"normalized_delta_threshold": threshold,
-                            "persistence_bars": persistence_bars,
-                            "prior_abs_delta_median": center,
-                            "prior_volume_median": median_volume})
+    return DeltaConfluence(
+        "delta_surge", direction, current.timestamp_ms, current.delta, current.delta_pct,
+        current.total_volume,
+        {"normalized_delta_threshold": threshold,
+         "persistence_bars": persistence_bars,
+         "prior_abs_delta_median": center,
+         "prior_volume_median": median_volume},
+        current.source_id, current.venue, current.market, current.instrument)
 
 
 def detect_delta_transition(history: list[DeltaBar], current: DeltaBar, *,
@@ -229,12 +236,13 @@ def detect_delta_transition(history: list[DeltaBar], current: DeltaBar, *,
         "SELL" if current.close < current.open else "")
     if price_direction != direction:
         return None
-    return DeltaConfluence("delta_transition", direction,
-                           current.timestamp_ms, current.delta, current.delta_pct,
-                           current.total_volume,
-                           {"weakening_bars": weakening_bars,
-                            "prior_delta_pct": magnitudes[-1],
-                            "reversal_delta_pct": current.delta_pct})
+    return DeltaConfluence(
+        "delta_transition", direction, current.timestamp_ms, current.delta, current.delta_pct,
+        current.total_volume,
+        {"weakening_bars": weakening_bars,
+         "prior_delta_pct": magnitudes[-1],
+         "reversal_delta_pct": current.delta_pct},
+        current.source_id, current.venue, current.market, current.instrument)
 
 
 def detect_delta_absorption_candidate(history: list[DeltaBar], current: DeltaBar, *,
@@ -261,12 +269,14 @@ def detect_delta_absorption_candidate(history: list[DeltaBar], current: DeltaBar
         direction = "BUY"
     else:
         return None
-    return DeltaConfluence("delta_absorption_candidate", direction, current.timestamp_ms,
-                           current.delta, current.delta_pct, current.total_volume,
-                           {"volume_multiple": current.total_volume / median_volume,
-                            "body_ratio": current.body_ratio,
-                            "close_location": current.close_location,
-                            "interpretation": "aggressor pressure met limited progress/rejection"})
+    return DeltaConfluence(
+        "delta_absorption_candidate", direction, current.timestamp_ms, current.delta,
+        current.delta_pct, current.total_volume,
+        {"volume_multiple": current.total_volume / median_volume,
+         "body_ratio": current.body_ratio,
+         "close_location": current.close_location,
+         "interpretation": "aggressor pressure met limited progress/rejection"},
+        current.source_id, current.venue, current.market, current.instrument)
 
 
 async def aggregate_source_tick_stream(
