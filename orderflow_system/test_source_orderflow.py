@@ -142,6 +142,28 @@ def test_failed_binance_day_rolls_back_the_window_replacement(tmp_path: Path, mo
     asyncio.run(run())
 
 
+def test_same_millisecond_numeric_trade_ids_replay_in_venue_order(tmp_path: Path):
+    async def run():
+        store = SourceTickStore(str(tmp_path / "ticks.db"))
+        await store.connect()
+        try:
+            await store.insert_batch([
+                SourceTick("binance:spot:aggTrades", "binance", "spot", "PAXGUSDT",
+                           START_MS + 10, 2000.2, 0.2, Side.SELL, "10",
+                           data_origin="historical_archive"),
+                SourceTick("binance:spot:aggTrades", "binance", "spot", "PAXGUSDT",
+                           START_MS + 10, 2000.1, 0.1, Side.BUY, "2",
+                           data_origin="historical_archive"),
+            ])
+            replay = SourceTickReplay(store, batch_size=1)
+            rows = [tick async for tick in replay.iter_ticks(
+                "binance:spot:aggTrades", "PAXGUSDT", START_MS, END_MS)]
+            assert [tick.trade_id for tick in rows] == ["2", "10"]
+        finally:
+            await store.close()
+    asyncio.run(run())
+
+
 def test_source_replay_is_streamed_and_cannot_mix_venues(tmp_path: Path):
     async def run():
         store = SourceTickStore(str(tmp_path / "ticks.db"))

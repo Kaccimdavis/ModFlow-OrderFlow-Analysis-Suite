@@ -69,7 +69,13 @@ def aggregate_source_ticks(ticks: Iterable[SourceTick], timeframe_ms: int = 60_0
     """Aggregate one source/instrument's classified prints into UTC-aligned bars."""
     if timeframe_ms <= 0:
         raise ValueError("timeframe_ms must be positive")
-    ordered = sorted(ticks, key=lambda t: (t.timestamp_ms, t.trade_id))
+    def trade_order(tick: SourceTick) -> tuple[int, int, int | str]:
+        try:
+            return int(tick.timestamp_ms), 0, int(tick.trade_id)
+        except (TypeError, ValueError):
+            return int(tick.timestamp_ms), 1, str(tick.trade_id)
+
+    ordered = sorted(ticks, key=trade_order)
     if not ordered:
         return []
     identity = (ordered[0].source_id, ordered[0].venue, ordered[0].market, ordered[0].instrument)

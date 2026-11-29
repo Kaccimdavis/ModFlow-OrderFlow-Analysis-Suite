@@ -138,7 +138,7 @@ class SourceTickStore:
         if data_origin is not None:
             sql += " AND data_origin=?"
             params.append(data_origin)
-        sql += " ORDER BY timestamp_ms, trade_id"
+        sql += " ORDER BY timestamp_ms, CAST(trade_id AS INTEGER), trade_id"
         cursor = await self._connection().execute(sql, params)
         try:
             while True:
