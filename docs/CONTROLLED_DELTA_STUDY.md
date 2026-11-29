@@ -65,6 +65,27 @@ The import can take time because it processes one daily archive at a time. Do no
 unimported day as zero volume; check the imported tick count and date coverage before running a
 study.
 
+## Run the paired delta-overlay comparison
+
+After the PAXGUSDT archive import is complete and the exact baseline trade export is available:
+
+```powershell
+python scripts/run_delta_overlay_study.py --baseline-csv "C:\\path\\to\\mtf-trades.csv" --time-column time_utc --direction-column direction --r-column R --oos-start 2025-06-01T00:00:00Z
+```
+
+The time column must be the baseline signal/entry decision time with an explicit UTC offset
+(`Z` is preferred), not the exit time. The runner uses only completed 5-minute delta bars whose
+close timestamp is at or before the baseline trade time, with a default five-minute maximum age.
+It requires exact source ID/instrument matching and will not mix Binance PAXGUSDT with Hyperliquid
+or broker candles.
+
+This is a paired filter study: each overlay keeps the baseline trade's original entry, exit, stop,
+target, costs and realized R. It does not invent replacement trades or alter exits. The report
+compares the full baseline with each detector independently, including development/OOS splits
+when `--oos-start` is supplied, trade retention, expectancy change, PF, net R, max drawdown and a
+bootstrap 95% expectancy interval. The output is written to
+`backtest/out/delta-overlay-study.json`.
+
 ## The actual MTF baseline is a separate reference
 
 The available historical `summary.json` records the original MTF configuration:
