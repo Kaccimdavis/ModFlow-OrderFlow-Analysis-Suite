@@ -64,6 +64,8 @@ def test_delta_surge_uses_prior_robust_distribution_and_volume():
     assert reading and reading.direction == "BUY"
     assert detect_delta_surge(history, _bar(12 * 60_000, 0.65, 50.0)) is None
     assert detect_delta_surge(history, _bar(12 * 60_000, 0.65, 130.0, open_=101.0, close=100.0)) is None
+    mixed = [*history[:-1], _bar(11 * 60_000, -0.04)]
+    assert detect_delta_surge(mixed, _bar(12 * 60_000, 0.65, 130.0)) is None
 
 
 def test_delta_transition_requires_weakening_then_reversal():

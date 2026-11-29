@@ -140,7 +140,8 @@ def detect_delta_flip(history: list[DeltaBar], current: DeltaBar, *,
 
 
 def detect_delta_surge(history: list[DeltaBar], current: DeltaBar, *,
-                       lookback: int = 20, min_delta_pct: float = 0.15,
+                       lookback: int = 20, persistence_bars: int = 3,
+                       min_delta_pct: float = 0.15,
                        robust_z: float = 1.5, min_volume_multiple: float = 1.0
                        ) -> Optional[DeltaConfluence]:
     """Unusually strong normalized delta versus prior bars, with a volume floor."""
@@ -152,6 +153,12 @@ def detect_delta_surge(history: list[DeltaBar], current: DeltaBar, *,
     values = [abs(b.delta_pct) for b in prior if b.total_volume > 0]
     volumes = [b.total_volume for b in prior if b.total_volume > 0]
     if not values or not volumes:
+        return None
+    persistent = history[-persistence_bars:]
+    current_sign = 1 if current.delta_pct > 0 else -1 if current.delta_pct < 0 else 0
+    if (persistence_bars < 2 or len(persistent) != persistence_bars or not current_sign
+            or any((1 if bar.delta_pct > 0 else -1 if bar.delta_pct < 0 else 0) != current_sign
+                   for bar in persistent)):
         return None
     center = median(values)
     mad = median([abs(v - center) for v in values])
@@ -169,6 +176,7 @@ def detect_delta_surge(history: list[DeltaBar], current: DeltaBar, *,
                            current.timestamp_ms, current.delta, current.delta_pct,
                            current.total_volume,
                            {"normalized_delta_threshold": threshold,
+                            "persistence_bars": persistence_bars,
                             "prior_abs_delta_median": center,
                             "prior_volume_median": median_volume})
 
