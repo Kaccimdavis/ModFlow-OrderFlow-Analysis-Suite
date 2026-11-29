@@ -89,7 +89,9 @@ async def _run(args: argparse.Namespace, trades: list[BaselineTrade]) -> dict[st
     max_age_ms = args.max_age_minutes * 60_000
     if timeframe_ms <= 0 or max_age_ms <= 0:
         raise ValueError("timeframe and max age must be positive")
-    start_ms = min(trade.timestamp_ms for trade in trades) - 25 * timeframe_ms
+    start_ms = (
+        min(trade.timestamp_ms for trade in trades) - 20 * timeframe_ms - max_age_ms
+    )
     end_ms = max(trade.timestamp_ms for trade in trades)
     if end_ms <= start_ms:
         raise ValueError("invalid baseline time range")
@@ -115,9 +117,11 @@ async def _run(args: argparse.Namespace, trades: list[BaselineTrade]) -> dict[st
 
         history: deque[DeltaBar] = deque(maxlen=20)
         events: list[DeltaConfluence] = []
+        completed_bar_count = 0
         async for current in aggregate_source_tick_stream(
             counted_ticks(), timeframe_ms=timeframe_ms, end_ms=end_ms
         ):
+            completed_bar_count += 1
             prior = list(history)
             if len(prior) >= 2:
                 event = detect_delta_flip(prior[-2:], current)
@@ -159,7 +163,7 @@ async def _run(args: argparse.Namespace, trades: list[BaselineTrade]) -> dict[st
         result["source_tick_count"] = tick_count
         result["source_first_tick_ms"] = first_tick_ms
         result["source_last_tick_ms"] = last_tick_ms
-        result["completed_delta_bars"] = len({event.timestamp_ms for event in events})
+        result["completed_delta_bars"] = completed_bar_count
         result["confluence_event_counts"] = dict(Counter(event.name for event in events))
         result["timeframe_ms"] = timeframe_ms
         result["baseline_trade_count"] = len(trades)
