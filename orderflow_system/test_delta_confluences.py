@@ -58,6 +58,16 @@ def test_delta_flip_requires_persistent_prior_pressure_and_price_confirmation():
     assert detect_delta_flip(history, _bar(120_000, -0.30)) is None
 
 
+def test_confluences_reject_out_of_order_history_windows():
+    flip_history = [_bar(60_000, 0.25), _bar(0, 0.22)]
+    assert detect_delta_flip(
+        flip_history, _bar(120_000, -0.30, open_=100.5, close=99.5)) is None
+
+    transition_history = [_bar(0, 0.55), _bar(120_000, 0.35), _bar(60_000, 0.20)]
+    assert detect_delta_transition(
+        transition_history, _bar(180_000, -0.30, open_=100.5, close=99.5)) is None
+
+
 def test_delta_surge_uses_prior_robust_distribution_and_volume():
     history = [_bar(i * 60_000, 0.02 + i * 0.002, 100.0) for i in range(12)]
     reading = detect_delta_surge(history, _bar(12 * 60_000, 0.65, 130.0))
