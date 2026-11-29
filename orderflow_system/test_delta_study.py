@@ -23,8 +23,9 @@ def test_overlay_study_is_paired_no_lookahead_and_direction_matched():
         _event("delta_flip", "BUY", 900),
         _event("delta_flip", "SELL", 1_500),
         _event("delta_flip", "BUY", 1_100),  # future relative to t1: cannot confirm it
+        _event("delta_flip", "BUY", 2_900),
         _event("delta_surge", "BUY", 900),
-        _event("delta_surge", "SELL", 1_900),  # wrong direction for t2
+        _event("delta_surge", "BUY", 1_900),  # wrong direction for t2
         _event("delta_surge", "BUY", 2_900),
     ]
     result = compare_delta_overlays(
@@ -34,6 +35,8 @@ def test_overlay_study_is_paired_no_lookahead_and_direction_matched():
     assert result["overlays"]["delta_flip"]["full"]["trades"] == 3
     assert result["overlays"]["delta_surge"]["full"]["trades"] == 2
     assert result["overlays"]["delta_surge"]["out_of_sample"]["trades"] == 1
+    assert result["baseline_out_of_sample"]["trades"] == 1
+    assert result["overlays"]["delta_surge"]["out_of_sample_vs_baseline"]["trade_retention_pct"] == 100.0
     assert result["method"].startswith("paired baseline-trade filter")
 
 

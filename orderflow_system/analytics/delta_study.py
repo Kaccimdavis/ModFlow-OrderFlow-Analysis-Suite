@@ -142,31 +142,63 @@ def compare_delta_overlays(
         return 0 <= age <= max_age_ms
 
     names = sorted({event.name for event in events})
+    baseline_full = asdict(_metrics(
+        "baseline", trades, bootstrap_samples=bootstrap_samples, seed=seed))
     result: dict[str, object] = {
         "source_id": expected_source_id,
         "instrument": expected_instrument,
         "max_age_ms": max_age_ms,
         "oos_start_ms": oos_start_ms,
         "method": "paired baseline-trade filter; unchanged exits and R outcomes",
-        "baseline": asdict(_metrics(
-            "baseline", trades, bootstrap_samples=bootstrap_samples, seed=seed)),
+        "baseline": baseline_full,
         "overlays": {},
     }
+    baseline_periods = {"full": baseline_full}
+    if oos_start_ms is not None:
+        baseline_development = [trade for trade in trades if trade.timestamp_ms < oos_start_ms]
+        baseline_oos = [trade for trade in trades if trade.timestamp_ms >= oos_start_ms]
+        baseline_periods["development"] = asdict(_metrics(
+            "baseline", baseline_development, bootstrap_samples=bootstrap_samples, seed=seed + 1000))
+        baseline_periods["out_of_sample"] = asdict(_metrics(
+            "baseline", baseline_oos, bootstrap_samples=bootstrap_samples, seed=seed + 2000))
+        result["baseline_development"] = baseline_periods["development"]
+        result["baseline_out_of_sample"] = baseline_periods["out_of_sample"]
+
+    def comparison(overlay: dict[str, object], baseline: dict[str, object]) -> dict[str, Optional[float]]:
+        base_count = int(baseline["trades"])
+        overlay_count = int(overlay["trades"])
+        base_expectancy = baseline["expectancy_r"]
+        overlay_expectancy = overlay["expectancy_r"]
+        return {
+            "trade_retention_pct": (overlay_count / base_count * 100.0) if base_count else None,
+            "delta_expectancy_r": (
+                float(overlay_expectancy) - float(base_expectancy)
+                if overlay_expectancy is not None and base_expectancy is not None else None),
+            "delta_net_r": float(overlay["net_r"]) - float(baseline["net_r"]),
+        }
 
     overlays: dict[str, object] = {}
     for offset, name in enumerate(names, start=1):
         selected = [trade for trade in trades if matched(trade, name)]
+        full = asdict(_metrics(
+            name, selected, bootstrap_samples=bootstrap_samples, seed=seed + offset))
         item: dict[str, object] = {
-            "full": asdict(_metrics(
-                name, selected, bootstrap_samples=bootstrap_samples, seed=seed + offset)),
+            "full": full,
+            "full_vs_baseline": comparison(full, baseline_periods["full"]),
         }
         if oos_start_ms is not None:
             development = [trade for trade in selected if trade.timestamp_ms < oos_start_ms]
             out_of_sample = [trade for trade in selected if trade.timestamp_ms >= oos_start_ms]
-            item["development"] = asdict(_metrics(
+            development_metrics = asdict(_metrics(
                 name, development, bootstrap_samples=bootstrap_samples, seed=seed + offset + 1000))
-            item["out_of_sample"] = asdict(_metrics(
+            oos_metrics = asdict(_metrics(
                 name, out_of_sample, bootstrap_samples=bootstrap_samples, seed=seed + offset + 2000))
+            item["development"] = development_metrics
+            item["development_vs_baseline"] = comparison(
+                development_metrics, baseline_periods["development"])
+            item["out_of_sample"] = oos_metrics
+            item["out_of_sample_vs_baseline"] = comparison(
+                oos_metrics, baseline_periods["out_of_sample"])
         overlays[name] = item
     result["overlays"] = overlays
     return result
