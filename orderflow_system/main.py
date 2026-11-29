@@ -328,6 +328,8 @@ class OrderflowSystem:
         self.source_tick_store: Optional[SourceTickStore] = None
         self._source_tick_buffer: list[SourceTick] = []
         self._source_tick_failures = 0
+        self._source_tick_buffer_limit = 10_000
+        self._source_tick_last_flush = 0.0
         # Bounded per-symbol tape buffer (dashboard initial fill + burst reads).
         # deque(maxlen=N) = O(1) append, fixed memory, no list copies on trim.
         self._recent_ticks_max = 500
@@ -606,8 +608,16 @@ class OrderflowSystem:
         """Bounded live-print buffer; persistence errors never escape into the websocket reader."""
         if self.source_tick_store is None:
             return
+        if len(self._source_tick_buffer) >= self._source_tick_buffer_limit:
+            self._source_tick_failures += 1
+            if self._source_tick_failures in (1, 10, 100, 1000):
+                logger.warning("Hyperliquid source-tick buffer full; dropping newest print (%d lost)",
+                               self._source_tick_failures)
+            return
         self._source_tick_buffer.append(tick)
-        if len(self._source_tick_buffer) >= self._tick_batch_size:
+        now = time.monotonic()
+        if (len(self._source_tick_buffer) >= self._tick_batch_size
+                and now - self._source_tick_last_flush >= 1.0):
             await self._flush_source_ticks()
 
     async def _flush_source_ticks(self) -> None:
@@ -615,12 +625,18 @@ class OrderflowSystem:
             return
         batch = self._source_tick_buffer
         self._source_tick_buffer = []
+        self._source_tick_last_flush = time.monotonic()
         try:
             await self.source_tick_store.insert_batch(batch)
         except Exception as exc:  # noqa: BLE001 — keep the market feed alive
+            self._source_tick_buffer = batch + self._source_tick_buffer
+            overflow = max(0, len(self._source_tick_buffer) - self._source_tick_buffer_limit)
+            if overflow:
+                self._source_tick_buffer = self._source_tick_buffer[:-overflow]
+                self._source_tick_failures += overflow
             self._source_tick_failures += len(batch)
             if self._source_tick_failures in (len(batch), 10, 100, 1000):
-                logger.warning("Hyperliquid source-tick batch failed (%d prints lost): %s",
+                logger.warning("Hyperliquid source-tick persistence failed (%d prints lost): %s",
                                self._source_tick_failures, exc)
 
     async def _drain_tick_buffers(self) -> None:
