@@ -96,6 +96,10 @@ class SourceTickStore:
                 raise ValueError("aggressor side must be BUY or SELL")
             if not tick.trade_id:
                 raise ValueError("source ticks require a stable trade ID")
+            if tick.classification != "exchange_aggressor":
+                raise ValueError("source ticks must carry verified exchange-aggressor classification")
+            if tick.data_origin not in ("historical_archive", "live_stream"):
+                raise ValueError("source tick origin must be historical_archive or live_stream")
             if (not math.isfinite(float(tick.price)) or not math.isfinite(float(tick.size))
                     or tick.price <= 0 or tick.size <= 0):
                 raise ValueError("source tick price and size must be finite and positive")

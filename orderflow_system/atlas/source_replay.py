@@ -4,6 +4,7 @@ Unlike the legacy MarketReplay, this path never falls back to candles and never 
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import AsyncIterator, Awaitable, Callable
 
 from orderflow_system.data.source_store import SourceTick, SourceTickStore
@@ -20,11 +21,14 @@ class SourceTickReplay:
 
     async def iter_ticks(self, source_id: str, instrument: str,
                          start_ms: int, end_ms: int) -> AsyncIterator[SourceTick]:
-        async for tick in self.store.iter_ticks(
+        stream = self.store.iter_ticks(
             source_id, instrument, start_ms, end_ms, batch_size=self.batch_size
-        ):
-            tick.replay = True
-            yield tick
+        )
+        try:
+            async for tick in stream:
+                yield replace(tick, replay=True)
+        finally:
+            await stream.aclose()
 
     async def run(self, source_id: str, instrument: str, start_ms: int, end_ms: int,
                   on_tick: Callable[[SourceTick], Awaitable[None] | None]) -> int:

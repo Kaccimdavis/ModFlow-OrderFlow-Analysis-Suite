@@ -79,7 +79,7 @@ async def backfill_binance_spot_day(
             deleted = deleted_cur.rowcount or 0
             batch: list[tuple[Any, ...]] = []
             async for chunk in archive._stream_batches(
-                zip_path, start_ms, end_ms, batch_size, market=BINANCE_SPOT_MARKET):
+                zip_path, start_ms, end_ms, batch_size, market=BINANCE_SPOT_MARKET, strict=True):
                 for tick in chunk:
                     if not (math.isfinite(tick.price) and math.isfinite(tick.size)
                             and tick.price > 0 and tick.size > 0 and tick.trade_id):

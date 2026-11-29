@@ -99,9 +99,16 @@ def aggregate_source_ticks(ticks: Iterable[SourceTick], timeframe_ms: int = 60_0
     return bars
 
 
+def _same_stream(bars: Iterable[DeltaBar]) -> bool:
+    identities = {(bar.source_id, bar.venue, bar.market, bar.instrument) for bar in bars}
+    return len(identities) <= 1
+
+
 def detect_delta_flip(previous: DeltaBar, current: DeltaBar,
                       *, min_delta_pct: float = 0.15) -> Optional[DeltaConfluence]:
     """One-bar aggressor-pressure reversal with a normalized magnitude floor."""
+    if not _same_stream((previous, current)):
+        return None
     if previous.delta_pct == 0 or current.delta_pct == 0:
         return None
     if previous.delta_pct * current.delta_pct >= 0 or abs(current.delta_pct) < min_delta_pct:
@@ -119,6 +126,8 @@ def detect_delta_surge(history: list[DeltaBar], current: DeltaBar, *,
                        ) -> Optional[DeltaConfluence]:
     """Unusually strong normalized delta versus prior bars, with a volume floor."""
     prior = history[-lookback:]
+    if not _same_stream([*prior, current]):
+        return None
     if len(prior) < max(5, min(lookback, 10)):
         return None
     values = [abs(b.delta_pct) for b in prior if b.total_volume > 0]
@@ -145,6 +154,8 @@ def detect_delta_transition(history: list[DeltaBar], current: DeltaBar, *,
                             min_delta_pct: float = 0.15) -> Optional[DeltaConfluence]:
     """Three-or-more bars of weakening same-side pressure followed by a confirmed reversal."""
     prior = history[-weakening_bars:]
+    if not _same_stream([*prior, current]):
+        return None
     if len(prior) != weakening_bars or current.delta_pct == 0:
         return None
     signs = [1 if b.delta_pct > 0 else -1 if b.delta_pct < 0 else 0 for b in prior]
@@ -170,7 +181,10 @@ def detect_delta_absorption_candidate(history: list[DeltaBar], current: DeltaBar
                                       rejection_location: float = 0.35
                                       ) -> Optional[DeltaConfluence]:
     """High classified aggression with poor price progress/rejection; candidate, not proof."""
-    volumes = [b.total_volume for b in history[-20:] if b.total_volume > 0]
+    prior = history[-20:]
+    if not _same_stream([*prior, current]):
+        return None
+    volumes = [b.total_volume for b in prior if b.total_volume > 0]
     if len(volumes) < 5:
         return None
     median_volume = median(volumes)
