@@ -36,6 +36,18 @@ The importer is deliberately one UTC day per call, matching the existing archive
 bounded-window design. Callers should batch dates in small controlled ranges and report missing
 archive days rather than silently treating them as zero-volume data.
 
+## Tick-derived delta confluences
+
+orderflow_system.analytics.delta_confluences aggregates only source_ticks records classified as
+exchange_aggressor. It refuses candle proxies and refuses mixed source/instrument windows.
+Delta Flip requires a meaningful normalized sign reversal. Delta Surge compares normalized delta
+with a prior rolling median/MAD distribution and a prior-volume floor. Delta Transition requires
+several same-side bars with weakening normalized delta followed by a meaningful reversal.
+Delta Absorption is deliberately named an absorption candidate: high aggressor volume, a compressed
+body and close rejection are consistent with absorption, but trade prints alone cannot prove
+passive liquidity replenishment or resting-order intent. These are raw analytical readings, not
+weighted or published trading signals.
+
 ## Tick-level replay
 
 SourceTickReplay streams a single source ID and instrument in timestamp/trade-ID order. It never
@@ -44,8 +56,9 @@ retains venue/source/classification metadata for the consuming delta engine.
 
 ## Current boundary
 
-This change establishes isolated storage, historical Binance Spot ingestion and source-filtered
-tick replay. It does not yet wire live Hyperliquid recording. The checked-in Hyperliquid adapter
-currently maps ordinary listed coin symbols and does not yet parse the xyz:GOLD HIP-3 namespace.
-That integration must be implemented and tested separately before claiming the requested live
-Gold source is recording. Do not change the legacy feed or signal path as a shortcut.
+This change establishes isolated storage, historical Binance Spot ingestion, tick-derived
+confluence calculations and source-filtered tick replay. It does not yet wire live Hyperliquid
+recording. The checked-in Hyperliquid adapter currently maps ordinary listed coin symbols and does
+not yet parse the xyz:GOLD HIP-3 namespace. That integration must be implemented and tested
+separately before claiming the requested live Gold source is recording. Do not change the legacy
+feed or signal path as a shortcut.

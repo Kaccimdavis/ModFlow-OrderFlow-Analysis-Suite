@@ -5,6 +5,7 @@ safely distinguish PAXGUSDT Spot prints from Hyperliquid xyz:GOLD prints.
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from typing import AsyncIterator, Optional
@@ -95,6 +96,9 @@ class SourceTickStore:
                 raise ValueError("aggressor side must be BUY or SELL")
             if not tick.trade_id:
                 raise ValueError("source ticks require a stable trade ID")
+            if (not math.isfinite(float(tick.price)) or not math.isfinite(float(tick.size))
+                    or tick.price <= 0 or tick.size <= 0):
+                raise ValueError("source tick price and size must be finite and positive")
             rows.append((tick.source_id, tick.venue, tick.market, tick.instrument,
                          int(tick.timestamp_ms), float(tick.price), float(tick.size),
                          tick.side.value, str(tick.trade_id), tick.classification,

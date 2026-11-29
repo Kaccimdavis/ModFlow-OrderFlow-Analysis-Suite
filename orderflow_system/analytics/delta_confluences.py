@@ -1,0 +1,192 @@
+"""Tick-derived delta bars and conservative confluence candidates.
+
+Only SourceTick rows classified as exchange_aggressor are accepted. Candle-derived estimates are
+intentionally rejected. Absorption is labelled a candidate because aggressor prints alone cannot
+prove passive liquidity replenishment or intent.
+"""
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass, field
+from statistics import median
+from typing import Iterable, Optional
+
+from orderflow_system.data.source_store import SourceTick
+
+
+@dataclass(frozen=True, slots=True)
+class DeltaBar:
+    source_id: str
+    venue: str
+    market: str
+    instrument: str
+    timestamp_ms: int
+    open: float
+    high: float
+    low: float
+    close: float
+    buy_volume: float
+    sell_volume: float
+    tick_count: int
+    price_delta: dict[float, float] = field(default_factory=dict)
+
+    @property
+    def delta(self) -> float:
+        return self.buy_volume - self.sell_volume
+
+    @property
+    def total_volume(self) -> float:
+        return self.buy_volume + self.sell_volume
+
+    @property
+    def delta_pct(self) -> float:
+        return self.delta / self.total_volume if self.total_volume > 0 else 0.0
+
+    @property
+    def close_location(self) -> float:
+        span = self.high - self.low
+        return (self.close - self.low) / span if span > 0 else 0.5
+
+    @property
+    def body_ratio(self) -> float:
+        span = self.high - self.low
+        return abs(self.close - self.open) / span if span > 0 else 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class DeltaConfluence:
+    name: str
+    direction: str
+    timestamp_ms: int
+    delta: float
+    delta_pct: float
+    total_volume: float
+    evidence: dict[str, float | int | str]
+
+
+def aggregate_source_ticks(ticks: Iterable[SourceTick], timeframe_ms: int = 60_000) -> list[DeltaBar]:
+    """Aggregate one source/instrument's classified prints into UTC-aligned bars."""
+    if timeframe_ms <= 0:
+        raise ValueError("timeframe_ms must be positive")
+    ordered = sorted(ticks, key=lambda t: (t.timestamp_ms, t.trade_id))
+    if not ordered:
+        return []
+    identity = (ordered[0].source_id, ordered[0].venue, ordered[0].market, ordered[0].instrument)
+    grouped: dict[int, list[SourceTick]] = defaultdict(list)
+    for tick in ordered:
+        if (tick.source_id, tick.venue, tick.market, tick.instrument) != identity:
+            raise ValueError("cannot aggregate ticks from different sources or instruments")
+        if tick.classification != "exchange_aggressor":
+            raise ValueError("tick is not verified exchange-aggressor classified data")
+        if (tick.side.value not in ("buy", "sell") or not math.isfinite(tick.price)
+                or not math.isfinite(tick.size) or tick.price <= 0 or tick.size <= 0):
+            raise ValueError("invalid classified trade print")
+        grouped[(int(tick.timestamp_ms) // timeframe_ms) * timeframe_ms].append(tick)
+
+    bars = []
+    for stamp, rows in sorted(grouped.items()):
+        buy = sum(t.size for t in rows if t.side.value == "buy")
+        sell = sum(t.size for t in rows if t.side.value == "sell")
+        levels: dict[float, float] = defaultdict(float)
+        for tick in rows:
+            levels[float(tick.price)] += tick.size if tick.side.value == "buy" else -tick.size
+        prices = [float(t.price) for t in rows]
+        bars.append(DeltaBar(
+            source_id=identity[0], venue=identity[1], market=identity[2], instrument=identity[3],
+            timestamp_ms=stamp, open=prices[0], high=max(prices), low=min(prices), close=prices[-1],
+            buy_volume=buy, sell_volume=sell, tick_count=len(rows), price_delta=dict(levels)))
+    return bars
+
+
+def detect_delta_flip(previous: DeltaBar, current: DeltaBar,
+                      *, min_delta_pct: float = 0.15) -> Optional[DeltaConfluence]:
+    """One-bar aggressor-pressure reversal with a normalized magnitude floor."""
+    if previous.delta_pct == 0 or current.delta_pct == 0:
+        return None
+    if previous.delta_pct * current.delta_pct >= 0 or abs(current.delta_pct) < min_delta_pct:
+        return None
+    direction = "BUY" if current.delta_pct > 0 else "SELL"
+    return DeltaConfluence("delta_flip", direction, current.timestamp_ms, current.delta,
+                           current.delta_pct, current.total_volume,
+                           {"previous_delta_pct": previous.delta_pct,
+                            "current_delta_pct": current.delta_pct})
+
+
+def detect_delta_surge(history: list[DeltaBar], current: DeltaBar, *,
+                       lookback: int = 20, min_delta_pct: float = 0.15,
+                       robust_z: float = 1.5, min_volume_multiple: float = 1.0
+                       ) -> Optional[DeltaConfluence]:
+    """Unusually strong normalized delta versus prior bars, with a volume floor."""
+    prior = history[-lookback:]
+    if len(prior) < max(5, min(lookback, 10)):
+        return None
+    values = [abs(b.delta_pct) for b in prior if b.total_volume > 0]
+    volumes = [b.total_volume for b in prior if b.total_volume > 0]
+    if not values or not volumes:
+        return None
+    center = median(values)
+    mad = median([abs(v - center) for v in values])
+    scale = max(1.4826 * mad, 0.025)
+    threshold = max(min_delta_pct, center + robust_z * scale)
+    median_volume = median(volumes)
+    if abs(current.delta_pct) < threshold or current.total_volume < median_volume * min_volume_multiple:
+        return None
+    return DeltaConfluence("delta_surge", "BUY" if current.delta > 0 else "SELL",
+                           current.timestamp_ms, current.delta, current.delta_pct,
+                           current.total_volume,
+                           {"normalized_delta_threshold": threshold,
+                            "prior_abs_delta_median": center,
+                            "prior_volume_median": median_volume})
+
+
+def detect_delta_transition(history: list[DeltaBar], current: DeltaBar, *,
+                            weakening_bars: int = 3,
+                            min_delta_pct: float = 0.15) -> Optional[DeltaConfluence]:
+    """Three-or-more bars of weakening same-side pressure followed by a confirmed reversal."""
+    prior = history[-weakening_bars:]
+    if len(prior) != weakening_bars or current.delta_pct == 0:
+        return None
+    signs = [1 if b.delta_pct > 0 else -1 if b.delta_pct < 0 else 0 for b in prior]
+    if not signs[0] or any(sign != signs[0] for sign in signs):
+        return None
+    magnitudes = [abs(b.delta_pct) for b in prior]
+    if not all(a > b for a, b in zip(magnitudes, magnitudes[1:])):
+        return None
+    if current.delta_pct * signs[0] >= 0 or abs(current.delta_pct) < min_delta_pct:
+        return None
+    return DeltaConfluence("delta_transition", "BUY" if current.delta > 0 else "SELL",
+                           current.timestamp_ms, current.delta, current.delta_pct,
+                           current.total_volume,
+                           {"weakening_bars": weakening_bars,
+                            "prior_delta_pct": magnitudes[-1],
+                            "reversal_delta_pct": current.delta_pct})
+
+
+def detect_delta_absorption_candidate(history: list[DeltaBar], current: DeltaBar, *,
+                                      volume_multiple: float = 1.5,
+                                      min_delta_pct: float = 0.20,
+                                      max_body_ratio: float = 0.45,
+                                      rejection_location: float = 0.35
+                                      ) -> Optional[DeltaConfluence]:
+    """High classified aggression with poor price progress/rejection; candidate, not proof."""
+    volumes = [b.total_volume for b in history[-20:] if b.total_volume > 0]
+    if len(volumes) < 5:
+        return None
+    median_volume = median(volumes)
+    if current.total_volume < median_volume * volume_multiple:
+        return None
+    if abs(current.delta_pct) < min_delta_pct or current.body_ratio > max_body_ratio:
+        return None
+    if current.delta > 0 and current.close_location <= rejection_location:
+        direction = "SELL"
+    elif current.delta < 0 and current.close_location >= 1.0 - rejection_location:
+        direction = "BUY"
+    else:
+        return None
+    return DeltaConfluence("delta_absorption_candidate", direction, current.timestamp_ms,
+                           current.delta, current.delta_pct, current.total_volume,
+                           {"volume_multiple": current.total_volume / median_volume,
+                            "body_ratio": current.body_ratio,
+                            "close_location": current.close_location,
+                            "interpretation": "aggressor pressure met limited progress/rejection"})
