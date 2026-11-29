@@ -229,7 +229,6 @@ def main() -> None:
                 selected_by_detector[name].add(trade["trade_id"])
         diagnostic_rows.append(row)
 
-    baseline_full = metric_rows(trades)
     periods = {
         "full": trades,
         "development": [t for t in trades if t["timestamp_ms"] < oos_start],
