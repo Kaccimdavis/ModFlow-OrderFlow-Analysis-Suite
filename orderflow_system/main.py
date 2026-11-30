@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import signal
 import sys
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, time as datetime_time, timezone
+from zoneinfo import ZoneInfo
 from typing import Optional
 
 from orderflow_system.analytics.session import session_window
@@ -46,7 +48,7 @@ from orderflow_system.config.settings import (
     DASHBOARD,
 )
 from orderflow_system.data.models import (
-    Tick, Candle, Signal, OrderbookSnapshot,
+    Tick, Candle, Signal, SignalType, OrderbookSnapshot,
 )
 from orderflow_system.data.bybit_feed import BybitFeed
 from orderflow_system.data.binance_feed import BinanceFeed
@@ -65,12 +67,42 @@ from orderflow_system.patterns.sweep import SweepDetector
 from orderflow_system.patterns.exhaustion import ExhaustionDetector
 from orderflow_system.patterns.divergence import DivergenceDetector
 from orderflow_system.signals.profile_framing import ProfileFramingEngine
-from orderflow_system.signals.aggregator import SignalAggregator
+from orderflow_system.signals.aggregator import AggregatedSignal, SignalAggregator
 from orderflow_system.alerts.telegram_bot import TelegramAlertBot
 from orderflow_system.dashboard.websocket_manager import WebSocketManager
 from orderflow_system.dashboard.app import app as dashboard_app, set_system, ws_manager
 
 logger = logging.getLogger("orderflow_system")
+
+
+def trade_exit_reason(direction: Side, price: float, stop_loss: float, take_profit: float) -> str | None:
+    """Return the first protective level crossed on a live tick; invalid levels fail closed."""
+    values = (price, stop_loss, take_profit)
+    if not all(math.isfinite(float(value)) and float(value) > 0 for value in values):
+        return None
+    if direction == Side.BUY:
+        if price <= stop_loss:
+            return "STOP_LOSS_HIT"
+        if price >= take_profit:
+            return "TAKE_PROFIT_HIT"
+    else:
+        if price >= stop_loss:
+            return "STOP_LOSS_HIT"
+        if price <= take_profit:
+            return "TAKE_PROFIT_HIT"
+    return None
+
+
+def _freyr_entry_session_open(now: datetime | None = None) -> bool:
+    """London or New York weekday session, with DST handled by IANA time zones."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    london = current.astimezone(ZoneInfo("Europe/London"))
+    new_york = current.astimezone(ZoneInfo("America/New_York"))
+    london_open = london.weekday() < 5 and datetime_time(8, 0) <= london.time() < datetime_time(16, 30)
+    new_york_open = new_york.weekday() < 5 and datetime_time(9, 30) <= new_york.time() < datetime_time(16, 0)
+    return london_open or new_york_open
 
 
 class InstrumentPipeline:
@@ -689,6 +721,37 @@ class OrderflowSystem:
 
         await pipeline.process_tick(tick)
 
+        # ModFlow owns hard-level trade exits; Freyr never evaluates SL/TP.
+        trade = self.aggregator.get_active_trade(symbol)
+        if trade is not None:
+            phase = str(getattr(trade.phase, "value", trade.phase))
+            if phase in {"position_open", "break_even", "trailing"}:
+                exit_reason = trade_exit_reason(
+                    trade.direction, float(tick.price), float(trade.stop_loss), float(trade.take_profit)
+                )
+                if exit_reason:
+                    note = f"{exit_reason}: price {tick.price:.2f}; ModFlow closed the position at its protective level."
+                    trade.close_trade(float(tick.price), note)
+                    exit_event = AggregatedSignal(
+                        timestamp_ms=int(tick.timestamp_ms),
+                        symbol=symbol,
+                        direction=trade.direction,
+                        composite_score=0.0,
+                        signals=[],
+                        action="exit",
+                        entry_price=float(trade.entry_price),
+                        suggested_sl=float(trade.stop_loss),
+                        suggested_tp=float(trade.take_profit),
+                        risk_reward=float(trade.rr_ratio),
+                        notes=note,
+                    )
+                    persist_aggregate = getattr(self, "_on_aggregated_signal", None)
+                    if persist_aggregate is not None:
+                        try:
+                            await persist_aggregate(symbol, exit_event, trade)
+                        except Exception:
+                            logger.exception("ModFlow protective exit persistence failed for %s", symbol)
+
         # Broadcast to dashboard (throttled by ws_manager)
         await self.ws_manager.broadcast_tick(
             symbol, tick.price, tick.size, tick.side.value
@@ -872,11 +935,23 @@ class OrderflowSystem:
     ):
         """Route a signal through the aggregator and send alerts.
 
+        In hosted Freyr mode, new gold absorption entries are accepted only during
+        London/New York sessions. Existing positions continue to receive management
+        signals outside those windows.
+
         MEM-A1-09: both halves are guarded with the same rule as the tick path (:671-685) —
         this runs inside the venue's frame handler (orderbook sweeps) and the candle-close
         callback, and one transient persistence or alert error must not escape into the feed
         loop (the tick path was hardened for exactly this; the signal path was not).
         """
+        if (
+            os.environ.get("FREYR_MODFLOW_SESSIONS_ONLY") == "1"
+            and symbol == "XAUUSDT"
+            and signal.signal_type == SignalType.ABSORPTION
+            and not _freyr_entry_session_open()
+        ):
+            return
+
         # Store raw signal
         try:
             await self.db.insert_signal(symbol, signal)
@@ -901,6 +976,12 @@ class OrderflowSystem:
 
             if agg:
                 trade = self.aggregator.get_active_trade(symbol)
+                persist_aggregate = getattr(self, "_on_aggregated_signal", None)
+                if persist_aggregate is not None:
+                    try:
+                        await persist_aggregate(symbol, agg, trade)
+                    except Exception:
+                        logger.exception("ModFlow signal event persistence failed for %s", symbol)
                 await self.telegram.send_signal_alert(symbol, agg, bias, trade)
 
                 # Broadcast signal + trade state to dashboard

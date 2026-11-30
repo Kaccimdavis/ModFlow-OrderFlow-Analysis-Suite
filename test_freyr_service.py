@@ -1,0 +1,168 @@
+"""Tests for the hosted Freyr/ModFlow service boundary."""
+import hashlib
+import hmac
+import time
+from datetime import datetime, timezone
+from enum import Enum
+
+from orderflow_system.data.models import Signal, SignalType, Side, TradePhase, TradeState
+from orderflow_system.config.settings import DataSource
+from orderflow_system.main import _freyr_entry_session_open, trade_exit_reason
+from orderflow_system.signals.aggregator import AggregatedSignal
+from orderflow_system.freyr_service import (
+    FreyrEventStore,
+    _json_value,
+    _milestone_pips,
+    choose_gold_data_source,
+    _restore_trade,
+    _verify_request,
+)
+
+
+def test_modflow_request_signature_accepts_valid_request(monkeypatch):
+    secret = "test-shared-secret-that-is-at-least-32-bytes"
+    monkeypatch.setenv("FREYR_MODFLOW_SHARED_SECRET", secret)
+    timestamp = str(int(time.time()))
+    canonical = f"{timestamp}\nGET\n/v1/signals\n".encode()
+    signature = hmac.new(secret.encode(), canonical, hashlib.sha256).hexdigest()
+
+    assert _verify_request("GET", "/v1/signals", timestamp, signature)
+
+
+def test_modflow_request_signature_rejects_expired_request(monkeypatch):
+    monkeypatch.setenv("FREYR_MODFLOW_SHARED_SECRET", "test-shared-secret-that-is-at-least-32-bytes")
+    timestamp = str(int(time.time()) - 120)
+    assert not _verify_request("GET", "/v1/signals", timestamp, "0" * 64)
+
+
+def test_modflow_request_signature_rejects_wrong_signature(monkeypatch):
+    monkeypatch.setenv("FREYR_MODFLOW_SHARED_SECRET", "test-shared-secret-that-is-at-least-32-bytes")
+    timestamp = str(int(time.time()))
+    assert not _verify_request("GET", "/v1/signals", timestamp, "0" * 64)
+
+
+def test_json_value_converts_enums():
+    class Direction(Enum):
+        BUY = "buy"
+
+    assert _json_value({"direction": Direction.BUY}) == {"direction": "buy"}
+
+
+def test_event_store_persists_modflow_events_and_trade_state(tmp_path):
+    store_path = str(tmp_path / "events.sqlite3")
+    store = FreyrEventStore(store_path)
+    signal = Signal(
+        timestamp_ms=1_800_000_000_000,
+        signal_type=SignalType.ABSORPTION,
+        direction=Side.BUY,
+        price_level=4200.0,
+        strength=90.0,
+        details={"source": "test"},
+    )
+    trade = TradeState(
+        instrument="XAUUSDT",
+        direction=Side.BUY,
+        phase=TradePhase.POSITION_OPEN,
+        qualified_level=4198.0,
+        entry_price=4200.0,
+        stop_loss=4190.0,
+        take_profit=4220.0,
+        entry_time_ms=1_800_000_000_000,
+        rr_ratio=2.0,
+        absorption_signals=[signal],
+    )
+    aggregate = AggregatedSignal(
+        timestamp_ms=1_800_000_000_000,
+        symbol="XAUUSDT",
+        direction=Side.BUY,
+        composite_score=85.0,
+        signals=[signal],
+        action="enter",
+        entry_price=4200.0,
+        suggested_sl=4190.0,
+        suggested_tp=4220.0,
+        risk_reward=2.0,
+        notes="test entry",
+    )
+
+    store.append("XAUUSDT", aggregate, trade)
+    store.close()
+
+    reopened = FreyrEventStore(store_path)
+    events = reopened.latest_events()
+    saved_trade = reopened.load_trade("XAUUSDT")
+    reopened.close()
+
+    assert len(events) == 1
+    assert events[0]["entry_price"] == 4200.0
+    assert events[0]["active_trade"]["entry_price"] == 4200.0
+    assert saved_trade is not None
+    restored = _restore_trade(saved_trade)
+    assert restored.phase is TradePhase.POSITION_OPEN
+    assert restored.entry_price == 4200.0
+    assert restored.absorption_signals[0].signal_type is SignalType.ABSORPTION
+
+
+def test_freyr_entry_session_uses_london_or_new_york_weekdays():
+    london_session = datetime(2026, 1, 5, 9, 0, tzinfo=timezone.utc)
+    closed_session = datetime(2026, 1, 5, 23, 0, tzinfo=timezone.utc)
+    saturday = datetime(2026, 1, 10, 12, 0, tzinfo=timezone.utc)
+
+    assert _freyr_entry_session_open(london_session)
+    assert not _freyr_entry_session_open(closed_session)
+    assert not _freyr_entry_session_open(saturday)
+
+
+def test_gold_milestones_are_directional_and_catch_up_in_twenty_pip_steps():
+    assert _milestone_pips(4202.0, 4200.0, "buy") == 20
+    assert _milestone_pips(4198.0, 4200.0, "sell") == 20
+    assert _milestone_pips(4201.9, 4200.0, "buy") == 0
+    assert _milestone_pips(4199.0, 4200.0, "buy") == 0
+    reached = _milestone_pips(4206.0, 4200.0, "buy")
+    assert reached == 60
+    assert list(range(20 + 20, reached + 1, 20)) == [40, 60]
+
+def test_milestone_outbox_is_atomic_and_idempotent(tmp_path):
+    store = FreyrEventStore(str(tmp_path / "milestones.sqlite3"))
+    trade = TradeState(
+        instrument="XAUUSDT",
+        direction=Side.BUY,
+        phase=TradePhase.POSITION_OPEN,
+        entry_price=4200.0,
+        stop_loss=4190.0,
+        take_profit=4220.0,
+        entry_time_ms=1_800_000_000_000,
+        rr_ratio=2.0,
+    )
+    event = {
+        "timestamp_ms": 1_800_000_000_100,
+        "direction": "buy",
+        "action": "milestone",
+        "entry_price": 4200.0,
+        "suggested_sl": 4190.0,
+        "suggested_tp": 4220.0,
+        "risk_reward": 2.0,
+        "composite_score": 0.0,
+        "notes": "+20 gold pips",
+        "signals": [],
+    }
+
+    assert store.append_milestone(1_800_000_000_000, 20, "XAUUSDT", event, trade)
+    assert not store.append_milestone(1_800_000_000_000, 20, "XAUUSDT", event, trade)
+    assert store.last_milestone(1_800_000_000_000) == 20
+    assert len(store.latest_events()) == 1
+    store.close()
+
+
+def test_modflow_closes_buy_and_sell_positions_at_their_protective_levels():
+    assert trade_exit_reason(Side.BUY, 4190.0, 4190.0, 4220.0) == "STOP_LOSS_HIT"
+    assert trade_exit_reason(Side.BUY, 4220.0, 4190.0, 4220.0) == "TAKE_PROFIT_HIT"
+    assert trade_exit_reason(Side.SELL, 4220.0, 4220.0, 4180.0) == "STOP_LOSS_HIT"
+    assert trade_exit_reason(Side.SELL, 4180.0, 4220.0, 4180.0) == "TAKE_PROFIT_HIT"
+    assert trade_exit_reason(Side.BUY, 4200.0, 0.0, 4220.0) is None
+
+
+def test_binance_gold_is_primary_and_hyperliquid_is_fallback():
+    assert choose_gold_data_source({"XAUUSDT": True}) is DataSource.BINANCE
+    assert choose_gold_data_source({"XAUUSDT": False}) is DataSource.HYPERLIQUID
+    assert choose_gold_data_source({}) is DataSource.HYPERLIQUID

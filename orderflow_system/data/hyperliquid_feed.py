@@ -71,6 +71,10 @@ MAX_LEVELS = 20
 #: smallest price step is between 0.1 and 1e-6.
 MAX_DECIMALS = 6
 
+#: HIP-3 venues used by Freyr. Their coin names are stored with the required dex prefix.
+HIP3_DEXES = ("xyz",)
+GOLD_HIP3_SYMBOL = "xyz:GOLD"
+
 #: How long the local book may go without an l2Book push before it is marked stale. The venue's own
 #: cadence was 2.6-5.6 s in a live check, so 10 s is about two missed pushes, not a stopwatch.
 STALE_AFTER_S = 10.0
@@ -327,19 +331,36 @@ class HyperliquidFeed:
 
     # ── the venue's listing ──────────────────────────────────
     async def _load_universe(self) -> None:
-        """Read the venue's meta listing: which coins exist, their size decimals, which are dead."""
-        try:
-            meta = await asyncio.to_thread(self._fetch_meta)
-        except Exception as exc:                  # noqa: BLE001 — network is the venue's
-            logger.warning("Hyperliquid meta fetch failed (%s) — subscribing by the symbol mapping "
-                           "alone, so a delisted coin cannot be filtered out this time", exc)
-            return
+        """Load core and configured HIP-3 listings; qualified names are the wire symbols."""
         universe: dict[str, int] = {}
         delisted: set[str] = set()
-        for entry in (meta.get("universe") if isinstance(meta, dict) else None) or []:
+        try:
+            meta = await asyncio.to_thread(self._fetch_meta)
+            self._merge_universe(meta, "", universe, delisted)
+        except Exception as exc:  # noqa: BLE001 — core listings may still be recovered via HIP-3
+            logger.warning("Hyperliquid core meta fetch failed: %s", exc)
+
+        for dex in HIP3_DEXES:
+            try:
+                meta = await asyncio.to_thread(self._fetch_meta, dex)
+                self._merge_universe(meta, dex, universe, delisted)
+            except Exception as exc:  # noqa: BLE001 — one HIP-3 venue must not hide other listings
+                logger.warning("Hyperliquid HIP-3 meta fetch failed for %s: %s", dex, exc)
+
+        self._universe, self._delisted = universe, delisted
+        logger.info("Hyperliquid meta: %d listed coins, %d delisted (including HIP-3)", len(universe), len(delisted))
+
+    @staticmethod
+    def _merge_universe(meta: Any, dex: str, universe: dict[str, int], delisted: set[str]) -> None:
+        entries = meta.get("universe") if isinstance(meta, dict) else None
+        for entry in entries or []:
             if not isinstance(entry, dict) or not entry.get("name"):
                 continue
-            name = str(entry["name"])
+            raw_name = str(entry["name"])
+            name = raw_name if not dex else (
+                raw_name if raw_name.lower().startswith(dex.lower() + ":")
+                else dex.lower() + ":" + raw_name.upper()
+            )
             if entry.get("isDelisted"):
                 delisted.add(name)
                 continue
@@ -347,11 +368,12 @@ class HyperliquidFeed:
                 universe[name] = int(entry.get("szDecimals") or 0)
             except (TypeError, ValueError):
                 continue
-        self._universe, self._delisted = universe, delisted
-        logger.info("Hyperliquid meta: %d listed coins, %d delisted", len(universe), len(delisted))
 
-    def _fetch_meta(self) -> dict:
-        payload = json.dumps({"type": "meta"}).encode("utf-8")
+    def _fetch_meta(self, dex: str = "") -> dict:
+        body: dict[str, Any] = {"type": "meta"}
+        if dex:
+            body["dex"] = dex
+        payload = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(
             self.rest_url, data=payload,
             headers={"Content-Type": "application/json", "User-Agent": "OrderFlow-Analysis-Pro"})
@@ -522,15 +544,21 @@ class HyperliquidFeed:
     # ── symbol mapping (the suite's instruments are not the venue's coin names) ───
     @staticmethod
     def to_venue_symbol(symbol: str, universe: Optional[Any] = None) -> str:
-        """`BTCUSDT` → `BTC`: the venue's coin for a suite instrument, or "" when it has none.
-
-        The venue's coins carry no quote suffix, so stripping the suite's quote cannot collide with
-        a real coin. `universe` (any container of the venue's names) is consulted when it is known,
-        because the venue's spelling is its own: `KPEPEUSDT` must become `kPEPE`, not `KPEPE`.
-        """
-        text = str(symbol or "").strip().upper()
-        if not text:
+        """Map suite instruments to venue coins, including the xyz HIP-3 Gold market."""
+        raw = str(symbol or "").strip()
+        if not raw:
             return ""
+        if raw.upper() == "XAUUSDT":
+            return GOLD_HIP3_SYMBOL
+        if ":" in raw:
+            dex, asset = raw.split(":", 1)
+            text = dex.lower() + ":" + asset.upper()
+            if universe:
+                for name in universe:
+                    if str(name).upper() == text.upper():
+                        return str(name)
+            return text
+        text = raw.upper()
         for suffix in QUOTE_SUFFIXES:
             if text.endswith(suffix) and len(text) > len(suffix):
                 text = text[: -len(suffix)]
@@ -602,20 +630,23 @@ class HyperliquidFeed:
         wanted = {str(s).upper(): False for s in symbols}
         if not wanted:
             return {}
-        try:
-            payload = json.dumps({"type": "meta"}).encode("utf-8")
-            req = urllib.request.Request(
-                rest_url, data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "OrderFlow-Analysis-Pro"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                meta = json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:                   # noqa: BLE001 — reported as "unknown"
-            logger.warning("Hyperliquid symbol validation failed: %s", exc)
-            return wanted
-        listed = {str(entry["name"]): entry for entry in (meta.get("universe") or []) or []
-                  if isinstance(entry, dict) and entry.get("name")}
+        universe: dict[str, int] = {}
+        delisted: set[str] = set()
+        for dex in ("", *HIP3_DEXES):
+            try:
+                body: dict[str, Any] = {"type": "meta"}
+                if dex:
+                    body["dex"] = dex
+                payload = json.dumps(body).encode("utf-8")
+                req = urllib.request.Request(
+                    rest_url, data=payload,
+                    headers={"Content-Type": "application/json", "User-Agent": "OrderFlow-Analysis-Pro"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    meta = json.loads(resp.read().decode("utf-8"))
+                HyperliquidFeed._merge_universe(meta, dex, universe, delisted)
+            except Exception as exc:               # noqa: BLE001 — unavailable venue is reported as unsupported
+                logger.warning("Hyperliquid symbol validation failed for %s: %s", dex or "core", exc)
         for symbol in wanted:
-            coin = HyperliquidFeed.to_venue_symbol(symbol, universe=listed)
-            entry = listed.get(coin)
-            wanted[symbol] = bool(entry) and not entry.get("isDelisted")
+            coin = HyperliquidFeed.to_venue_symbol(symbol, universe=universe)
+            wanted[symbol] = coin in universe and coin not in delisted
         return wanted

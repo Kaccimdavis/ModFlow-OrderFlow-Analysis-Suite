@@ -77,6 +77,16 @@ jobs:
           path: sbom.cdx.json
           retention-days: 14
 
+  hosted-service-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build hosted Freyr ModFlow service image
+        run: docker build --file Dockerfile.freyr --tag modflow-freyr-engine:${{ github.sha }} .
+
   # audit F-03: nothing in CI ever built or booted the release artifact. The six-modules-404
   # defect class (dashboard/static) existed only in the frozen build — no test could see it.
   # F-05: the build is gated to master / tags / a manual dispatch — a feature branch does not
