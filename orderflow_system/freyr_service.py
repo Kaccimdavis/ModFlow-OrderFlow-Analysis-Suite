@@ -21,7 +21,7 @@ from enum import Enum
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from orderflow_system.config import settings as runtime_settings
 from orderflow_system.config.settings import DataSource, get_gold_config
@@ -63,6 +63,25 @@ def _verify_request(method: str, path: str, timestamp: str, nonce: str, signatur
     canonical = f"{timestamp}\n{nonce}\n{method.upper()}\n{path}\n".encode("utf-8")
     expected = hmac.new(secret.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)
+
+
+def _signed_json_response(payload: dict[str, Any], timestamp: str, nonce: str) -> Response:
+    """Bind the response body to the authenticated request with a SHA-256 content hash."""
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    content_hash = hashlib.sha256(body).hexdigest()
+    canonical = f"{timestamp}\n{nonce}\nGET\n/v1/signals\n{content_hash}\n".encode("utf-8")
+    secret = os.environ["FREYR_MODFLOW_SHARED_SECRET"].encode("utf-8")
+    signature = hmac.new(secret, canonical, hashlib.sha256).hexdigest()
+    return Response(
+        content=body,
+        media_type="application/json",
+        headers={
+            "x-modflow-timestamp": timestamp,
+            "x-modflow-nonce": nonce,
+            "x-modflow-content-sha256": content_hash,
+            "x-modflow-signature": signature,
+        },
+    )
 
 
 class FreyrEventStore:
@@ -415,7 +434,7 @@ async def signals(
         raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy; publication is blocked")
     rows = store.latest_events(MAX_SIGNAL_ROWS)
     active_trade = engine.aggregator.get_active_trade("XAUUSDT")
-    return {
+    return _signed_json_response({
         "ok": True,
         "engine": "modflow",
         "symbol": "XAUUSD",
@@ -425,4 +444,4 @@ async def signals(
         "signals": [_json_value(row) for row in rows],
         "active_trade": _json_value(active_trade) if active_trade is not None else None,
         "generated_at": int(time.time() * 1000),
-    }
+    }, x_freyr_timestamp, x_freyr_nonce)
