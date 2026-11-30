@@ -24,7 +24,8 @@ import os
 import signal
 import sys
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, time as datetime_time, timezone
+from zoneinfo import ZoneInfo
 from typing import Optional
 
 from orderflow_system.analytics.session import session_window
@@ -46,7 +47,7 @@ from orderflow_system.config.settings import (
     DASHBOARD,
 )
 from orderflow_system.data.models import (
-    Tick, Candle, Signal, OrderbookSnapshot,
+    Tick, Candle, Signal, SignalType, OrderbookSnapshot,
 )
 from orderflow_system.data.bybit_feed import BybitFeed
 from orderflow_system.data.binance_feed import BinanceFeed
@@ -71,6 +72,18 @@ from orderflow_system.dashboard.websocket_manager import WebSocketManager
 from orderflow_system.dashboard.app import app as dashboard_app, set_system, ws_manager
 
 logger = logging.getLogger("orderflow_system")
+
+
+def _freyr_entry_session_open(now: datetime | None = None) -> bool:
+    """London or New York weekday session, with DST handled by IANA time zones."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    london = current.astimezone(ZoneInfo("Europe/London"))
+    new_york = current.astimezone(ZoneInfo("America/New_York"))
+    london_open = london.weekday() < 5 and datetime_time(8, 0) <= london.time() < datetime_time(16, 30)
+    new_york_open = new_york.weekday() < 5 and datetime_time(9, 30) <= new_york.time() < datetime_time(16, 0)
+    return london_open or new_york_open
 
 
 class InstrumentPipeline:
@@ -872,11 +885,23 @@ class OrderflowSystem:
     ):
         """Route a signal through the aggregator and send alerts.
 
+        In hosted Freyr mode, new gold absorption entries are accepted only during
+        London/New York sessions. Existing positions continue to receive management
+        signals outside those windows.
+
         MEM-A1-09: both halves are guarded with the same rule as the tick path (:671-685) —
         this runs inside the venue's frame handler (orderbook sweeps) and the candle-close
         callback, and one transient persistence or alert error must not escape into the feed
         loop (the tick path was hardened for exactly this; the signal path was not).
         """
+        if (
+            os.environ.get("FREYR_MODFLOW_SESSIONS_ONLY") == "1"
+            and symbol == "XAUUSDT"
+            and signal.signal_type == SignalType.ABSORPTION
+            and not _freyr_entry_session_open()
+        ):
+            return
+
         # Store raw signal
         try:
             await self.db.insert_signal(symbol, signal)
