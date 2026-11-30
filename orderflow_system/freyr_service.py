@@ -423,8 +423,8 @@ async def dispatch_freyr_events(store: FreyrEventStore) -> None:
     """Push durable ModFlow outbox events into Freyr; retry until Freyr confirms processing."""
     url = os.environ.get("FREYR_WEBHOOK_URL", "").strip()
     secret = os.environ.get("FREYR_CRON_SECRET", "").strip()
-    if not url or not secret:
-        logger.warning("Freyr event push is waiting for FREYR_WEBHOOK_URL and FREYR_CRON_SECRET configuration")
+    if os.environ.get("FREYR_WEBHOOK_ENABLED", "0") != "1" or not url or not secret:
+        logger.warning("Freyr event push is disabled or awaiting FREYR_WEBHOOK_URL/FREYR_CRON_SECRET configuration")
         while True:
             await asyncio.sleep(30.0)
 
@@ -561,7 +561,7 @@ async def health(request: Request):
         "ok": ready,
         "event_store_healthy": store.healthy,
         "market_data_fresh": market_data_fresh,
-        "webhook_configured": bool(os.environ.get("FREYR_WEBHOOK_URL") and os.environ.get("FREYR_CRON_SECRET")),
+        "webhook_configured": bool(os.environ.get("FREYR_WEBHOOK_ENABLED", "0") == "1" and os.environ.get("FREYR_WEBHOOK_URL") and os.environ.get("FREYR_CRON_SECRET")),
         "engine": "running" if engine._running else "starting",
         "symbol": "XAUUSD",
         "source": request.app.state.market_source,
