@@ -119,3 +119,34 @@ def test_gold_milestones_are_directional_and_catch_up_in_twenty_pip_steps():
     reached = _milestone_pips(4206.0, 4200.0, "buy")
     assert reached == 60
     assert list(range(20 + 20, reached + 1, 20)) == [40, 60]
+
+def test_milestone_outbox_is_atomic_and_idempotent(tmp_path):
+    store = FreyrEventStore(str(tmp_path / "milestones.sqlite3"))
+    trade = TradeState(
+        instrument="XAUUSDT",
+        direction=Side.BUY,
+        phase=TradePhase.POSITION_OPEN,
+        entry_price=4200.0,
+        stop_loss=4190.0,
+        take_profit=4220.0,
+        entry_time_ms=1_800_000_000_000,
+        rr_ratio=2.0,
+    )
+    event = {
+        "timestamp_ms": 1_800_000_000_100,
+        "direction": "buy",
+        "action": "milestone",
+        "entry_price": 4200.0,
+        "suggested_sl": 4190.0,
+        "suggested_tp": 4220.0,
+        "risk_reward": 2.0,
+        "composite_score": 0.0,
+        "notes": "+20 gold pips",
+        "signals": [],
+    }
+
+    assert store.append_milestone(1_800_000_000_000, 20, "XAUUSDT", event, trade)
+    assert not store.append_milestone(1_800_000_000_000, 20, "XAUUSDT", event, trade)
+    assert store.last_milestone(1_800_000_000_000) == 20
+    assert len(store.latest_events()) == 1
+    store.close()
