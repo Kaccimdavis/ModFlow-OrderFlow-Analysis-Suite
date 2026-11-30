@@ -561,6 +561,7 @@ async def health(request: Request):
         "ok": ready,
         "event_store_healthy": store.healthy,
         "market_data_fresh": market_data_fresh,
+        "webhook_configured": bool(os.environ.get("FREYR_WEBHOOK_URL") and os.environ.get("FREYR_CRON_SECRET")),
         "engine": "running" if engine._running else "starting",
         "symbol": "XAUUSD",
         "source": request.app.state.market_source,
