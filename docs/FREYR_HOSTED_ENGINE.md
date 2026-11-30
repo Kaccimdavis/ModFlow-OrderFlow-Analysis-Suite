@@ -6,8 +6,9 @@ Freyr's Next.js application is the user interface and notification inbox. This s
 
 - Container: `Dockerfile.freyr`
 - API: `orderflow_system.freyr_service:app`
-- Instrument: `XAUUSDT`, sourced from Hyperliquid `xyz:GOLD`
+- Instrument: `XAUUSDT`; Binance USDⓈ-M is primary, with Hyperliquid `xyz:GOLD` as fallback
 - Entry sessions: London and New York weekdays; timezone/DST handled by IANA zones
+- Feed selection: checks Binance `XAUUSDT` at startup and switches to Hyperliquid `xyz:GOLD` after 60 seconds of sustained Binance feed staleness
 - Publication floor: 70%, enforced inside ModFlow
 - State and event outbox: SQLite files under `/data`
 - Persistent Gold milestones: first +20 pips, then every additional +20 pips, with catch-up after reconnect/restart
@@ -49,4 +50,4 @@ The container receives its listening port through `PORT`.
 
 ## Before production
 
-Verify the live `xyz:GOLD` feed, entry generation, lifecycle recovery after restart, HMAC + nonce interoperability, replay rejection, duplicate suppression, tick-level stop/target exits, push delivery, and fail-closed behavior. Run historical and forward tests before merging the integration branch.
+Verify the live Binance `XAUUSDT` primary feed and Hyperliquid `xyz:GOLD` fallback, entry generation, lifecycle recovery after restart, HMAC + nonce interoperability, replay rejection, duplicate suppression, tick-level stop/target exits, push delivery, and fail-closed behavior. Run historical and forward tests before merging the integration branch.
