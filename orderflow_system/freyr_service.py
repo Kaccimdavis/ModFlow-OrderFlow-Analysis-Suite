@@ -136,15 +136,45 @@ class FreyrEventStore:
         self.healthy = True
         return int(row[0]) if row else 0
 
-    def set_milestone(self, entry_time_ms: int, milestone_pips: int) -> None:
+    def append_milestone(self, entry_time_ms: int, milestone_pips: int, symbol: str, event: dict[str, Any], trade: Any) -> bool:
+        payload = _json_value(event)
+        payload["symbol"] = symbol
+        payload["active_trade"] = _json_value(trade) if trade is not None else None
+        event_id = hashlib.sha256(
+            f"milestone:{entry_time_ms}:{milestone_pips}".encode("utf-8")
+        ).hexdigest()
+        timestamp_ms = int(payload.get("timestamp_ms") or time.time() * 1000)
         with self._lock:
-            self._db.execute(
-                "INSERT INTO freyr_milestones(entry_time_ms, milestone_pips) VALUES (?, ?) "
-                "ON CONFLICT(entry_time_ms) DO UPDATE SET milestone_pips = MAX(milestone_pips, excluded.milestone_pips)",
-                (entry_time_ms, milestone_pips),
-            )
-            self._db.commit()
-            self.healthy = True
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute(
+                    "SELECT milestone_pips FROM freyr_milestones WHERE entry_time_ms = ?",
+                    (entry_time_ms,),
+                ).fetchone()
+                last = int(row[0]) if row else 0
+                if milestone_pips <= last:
+                    self._db.rollback()
+                    self.healthy = True
+                    return False
+                self._db.execute(
+                    "INSERT OR IGNORE INTO freyr_events(event_id, timestamp_ms, payload) VALUES (?, ?, ?)",
+                    (event_id, timestamp_ms, json.dumps(payload, separators=(",", ":"))),
+                )
+                self._db.execute(
+                    "INSERT INTO freyr_milestones(entry_time_ms, milestone_pips) VALUES (?, ?) "
+                    "ON CONFLICT(entry_time_ms) DO UPDATE SET milestone_pips = MAX(milestone_pips, excluded.milestone_pips)",
+                    (entry_time_ms, milestone_pips),
+                )
+                self._db.commit()
+                self.healthy = True
+                return True
+            except Exception:
+                self._db.rollback()
+                self.healthy = False
+                raise
+
+    async def append_milestone_async(self, entry_time_ms: int, milestone_pips: int, symbol: str, event: dict[str, Any], trade: Any) -> bool:
+        return await asyncio.to_thread(self.append_milestone, entry_time_ms, milestone_pips, symbol, event, trade)
 
     def close(self) -> None:
         with self._lock:
@@ -229,8 +259,7 @@ async def monitor_trade_milestones(engine: OrderflowSystem, store: FreyrEventSto
                             "notes": f"+{milestone} gold pips reached at {price:.2f}. ModFlow continues managing the trade.",
                             "signals": [],
                         }
-                        await store.append_async("XAUUSDT", event, trade)
-                        await asyncio.to_thread(store.set_milestone, int(trade.entry_time_ms), milestone)
+                        await store.append_milestone_async(int(trade.entry_time_ms), milestone, "XAUUSDT", event, trade)
         except asyncio.CancelledError:
             raise
         except Exception:
