@@ -113,8 +113,12 @@ class FreyrEventStore:
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS freyr_events ("
-            "event_id TEXT PRIMARY KEY, timestamp_ms INTEGER NOT NULL, payload TEXT NOT NULL)"
+            "event_id TEXT PRIMARY KEY, timestamp_ms INTEGER NOT NULL, payload TEXT NOT NULL, "
+            "dispatched_at_ms INTEGER)"
         )
+        event_columns = {row[1] for row in self._db.execute("PRAGMA table_info(freyr_events)").fetchall()}
+        if "dispatched_at_ms" not in event_columns:
+            self._db.execute("ALTER TABLE freyr_events ADD COLUMN dispatched_at_ms INTEGER")
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS freyr_trade_state ("
             "symbol TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)"
@@ -243,6 +247,27 @@ class FreyrEventStore:
 
     async def append_milestone_async(self, entry_time_ms: int, milestone_pips: int, symbol: str, event: dict[str, Any], trade: Any) -> bool:
         return await asyncio.to_thread(self.append_milestone, entry_time_ms, milestone_pips, symbol, event, trade)
+
+    def pending_dispatches(self, limit: int = 100) -> list[str]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT event_id FROM freyr_events WHERE dispatched_at_ms IS NULL "
+                "ORDER BY timestamp_ms ASC LIMIT ?",
+                (max(1, min(limit, 500)),),
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def mark_dispatched(self, event_ids: list[str]) -> None:
+        if not event_ids:
+            return
+        placeholders = ",".join("?" for _ in event_ids)
+        with self._lock:
+            self._db.execute(
+                f"UPDATE freyr_events SET dispatched_at_ms = ? WHERE event_id IN ({placeholders})",
+                (int(time.time() * 1000), *event_ids),
+            )
+            self._db.commit()
+            self.healthy = True
 
     def close(self) -> None:
         with self._lock:
