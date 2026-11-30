@@ -5,8 +5,9 @@ services:
     plan: starter
     region: singapore
     dockerfilePath: ./Dockerfile.freyr
+    dockerContext: .
     healthCheckPath: /health
-    autoDeploy: true
+    autoDeployTrigger: commit
     disk:
       name: modflow-state
       mountPath: /data
