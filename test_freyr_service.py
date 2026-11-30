@@ -12,6 +12,7 @@ from orderflow_system.freyr_service import (
     FreyrEventStore,
     _json_value,
     _milestone_pips,
+    choose_gold_data_source,
     _restore_trade,
     _verify_request,
 )
@@ -158,3 +159,9 @@ def test_modflow_closes_buy_and_sell_positions_at_their_protective_levels():
     assert trade_exit_reason(Side.SELL, 4220.0, 4220.0, 4180.0) == "STOP_LOSS_HIT"
     assert trade_exit_reason(Side.SELL, 4180.0, 4220.0, 4180.0) == "TAKE_PROFIT_HIT"
     assert trade_exit_reason(Side.BUY, 4200.0, 0.0, 4220.0) is None
+
+
+def test_binance_gold_is_primary_and_hyperliquid_is_fallback():
+    assert choose_gold_data_source({"XAUUSDT": True}) is DataSource.BINANCE
+    assert choose_gold_data_source({"XAUUSDT": False}) is DataSource.HYPERLIQUID
+    assert choose_gold_data_source({}) is DataSource.HYPERLIQUID
