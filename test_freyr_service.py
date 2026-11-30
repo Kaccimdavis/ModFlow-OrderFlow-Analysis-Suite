@@ -221,3 +221,18 @@ def test_freyr_webhook_outbox_retries_until_events_are_marked_dispatched(tmp_pat
     assert store.pending_dispatches(1000) == []
     assert store.pending_events(1000) == []
     store.close()
+
+
+def test_analysis_market_data_response_is_bound_to_its_endpoint(monkeypatch):
+    secret = "test-shared-secret-that-is-at-least-32-bytes"
+    monkeypatch.setenv("FREYR_MODFLOW_SHARED_SECRET", secret)
+    timestamp = str(int(time.time()))
+    nonce = str(uuid.uuid4())
+    path = "/v1/analysis/market-data"
+    response = _signed_json_response({"ok": True, "candles": []}, timestamp, nonce, path=path)
+    body_hash = hashlib.sha256(response.body).hexdigest()
+    canonical = f"{timestamp}\\n{nonce}\\nGET\\n{path}\\n{body_hash}\\n".encode()
+    expected = hmac.new(secret.encode(), canonical, hashlib.sha256).hexdigest()
+
+    assert hmac.compare_digest(response.headers["x-modflow-signature"], expected)
+    assert response.headers["x-modflow-content-sha256"] == body_hash
