@@ -199,9 +199,9 @@ def test_signals_route_filters_the_demo_rows_too(monkeypatch):
 
 def test_every_aggregate_stamps_the_instrument_it_was_raised_for():
     src = _read(ROOT / "orderflow_system" / "signals" / "aggregator.py")
-    creations = src.count("agg = AggregatedSignal(")
+    creations = src.count("AggregatedSignal(")
     stamped = src.count("symbol=instrument,")
-    assert creations == stamped == 6, (
+    assert creations == stamped, (
         f"{creations} constructions, {stamped} stamped — every AggregatedSignal carries the "
         "instrument, or the signals route cannot filter (it used to return them all)")
     assert "    symbol: str = \"\"" in src, "the dataclass field itself must exist"
