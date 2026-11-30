@@ -18,7 +18,7 @@ Freyr's Next.js application is the user interface and notification inbox. This s
 The repository's `render.yaml` defines the public API service, health check, persistent disk, and generated shared secret.
 
 1. Connect the ModFlow repository to Render.
-2. Create a Blueprint from `render.yaml` and deploy the `freyr-cloud-engine` branch for integration testing.
+2. Create a Blueprint from `render.yaml` and deploy the `freyr-modflow-sole-engine` branch for integration testing.
 3. Wait for `/health` to return HTTP 200 and report `event_store_healthy: true`. Confirm `market_data_fresh: true` before enabling Freyr publication. The `/v1/signals` endpoint returns 503 when live market data is stale.
 4. Copy the generated `FREYR_MODFLOW_SHARED_SECRET` from Render's environment settings into Freyr's Vercel environment as `MODFLOW_SHARED_SECRET`.
 5. Set `MODFLOW_BASE_URL` in Freyr's Vercel environment to the Render service's HTTPS origin, without a trailing slash.
@@ -39,7 +39,7 @@ The container receives its listening port through `PORT`.
 
 ## Safety contract
 
-- Freyr signs every `GET /v1/signals` request with HMAC-SHA256 and a 60-second timestamp window.
+- Freyr signs every `GET /v1/signals` request with HMAC-SHA256 over timestamp, one-time UUID nonce, method, and path. ModFlow atomically stores claimed nonces and rejects replayed requests; signatures expire after 60 seconds.
 - The API is read-only. Freyr cannot submit candidates, change strategies, or alter trade levels.
 - The ModFlow event outbox is durable and deduplicated; the active trade state is restored on service restart.
 - ModFlow emits durable +20-pip Gold milestone events, catches up skipped levels after feed recovery, and deduplicates each milestone transactionally.
@@ -49,4 +49,4 @@ The container receives its listening port through `PORT`.
 
 ## Before production
 
-Verify the live `xyz:GOLD` feed, entry generation, lifecycle recovery after restart, HMAC interoperability, duplicate suppression, push delivery, and fail-closed behavior. Run historical and forward tests before merging the integration branch.
+Verify the live `xyz:GOLD` feed, entry generation, lifecycle recovery after restart, HMAC + nonce interoperability, replay rejection, duplicate suppression, tick-level stop/target exits, push delivery, and fail-closed behavior. Run historical and forward tests before merging the integration branch.
