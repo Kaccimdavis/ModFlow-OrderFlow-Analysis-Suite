@@ -650,10 +650,3 @@ class HyperliquidFeed:
             coin = HyperliquidFeed.to_venue_symbol(symbol, universe=universe)
             wanted[symbol] = coin in universe and coin not in delisted
         return wanted
-        listed = {str(entry["name"]): entry for entry in (meta.get("universe") or []) or []
-                  if isinstance(entry, dict) and entry.get("name")}
-        for symbol in wanted:
-            coin = HyperliquidFeed.to_venue_symbol(symbol, universe=listed)
-            entry = listed.get(coin)
-            wanted[symbol] = bool(entry) and not entry.get("isDelisted")
-        return wanted
