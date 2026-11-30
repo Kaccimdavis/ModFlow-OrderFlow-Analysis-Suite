@@ -82,6 +82,7 @@ class FreyrEventStore:
         payload = _json_value(aggregate)
         payload["symbol"] = symbol
         trade_payload = _json_value(trade) if trade is not None else None
+        payload["active_trade"] = trade_payload
         event_key = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         event_id = hashlib.sha256(event_key.encode("utf-8")).hexdigest()
         timestamp_ms = int(payload.get("timestamp_ms") or time.time() * 1000)
