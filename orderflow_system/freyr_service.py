@@ -76,6 +76,10 @@ class FreyrEventStore:
             "CREATE TABLE IF NOT EXISTS freyr_trade_state ("
             "symbol TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)"
         )
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS freyr_milestones ("
+            "entry_time_ms INTEGER PRIMARY KEY, milestone_pips INTEGER NOT NULL)"
+        )
         self._db.commit()
 
     def append(self, symbol: str, aggregate: Any, trade: Any) -> None:
@@ -123,6 +127,23 @@ class FreyrEventStore:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
+    def last_milestone(self, entry_time_ms: int) -> int:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT milestone_pips FROM freyr_milestones WHERE entry_time_ms = ?",
+                (entry_time_ms,),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def set_milestone(self, entry_time_ms: int, milestone_pips: int) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO freyr_milestones(entry_time_ms, milestone_pips) VALUES (?, ?) "
+                "ON CONFLICT(entry_time_ms) DO UPDATE SET milestone_pips = MAX(milestone_pips, excluded.milestone_pips)",
+                (entry_time_ms, milestone_pips),
+            )
+            self._db.commit()
+
     def close(self) -> None:
         with self._lock:
             self._db.close()
@@ -160,6 +181,56 @@ def _restore_trade(raw: dict[str, Any]):
     )
 
 
+async def monitor_trade_milestones(engine: OrderflowSystem, store: FreyrEventStore) -> None:
+    """Emit durable +20-pip gold milestones from ModFlow's live trade state."""
+    pip_size = 0.1
+    milestone_step = 20
+    while True:
+        try:
+            pipeline = engine.pipelines.get("XAUUSDT")
+            trade = engine.aggregator.get_active_trade("XAUUSDT")
+            if pipeline is not None and trade is not None and engine._running:
+                phase = str(getattr(trade.phase, "value", trade.phase))
+                latest = engine._last_candles.get("XAUUSDT")
+                candle_age = int(time.time() * 1000) - int(latest.timestamp_ms) if latest else None
+                price = float(pipeline._current_price or 0)
+                if (
+                    phase in {"position_open", "break_even", "trailing"}
+                    and trade.entry_time_ms > 0
+                    and price > 0
+                    and candle_age is not None
+                    and 0 <= candle_age <= 180_000
+                ):
+                    direction = str(getattr(trade.direction, "value", trade.direction)).lower()
+                    move = (price - trade.entry_price) * (1 if direction == "buy" else -1)
+                    profit_pips = max(0.0, move / pip_size)
+                    reached = int(profit_pips // milestone_step) * milestone_step
+                    last = await asyncio.to_thread(store.last_milestone, int(trade.entry_time_ms))
+                    for milestone in range(last + milestone_step, reached + 1, milestone_step):
+                        now_ms = int(time.time() * 1000)
+                        event = {
+                            "timestamp_ms": now_ms,
+                            "symbol": "XAUUSDT",
+                            "direction": direction,
+                            "composite_score": 0.0,
+                            "action": "milestone",
+                            "entry_price": float(trade.entry_price),
+                            "suggested_sl": float(trade.stop_loss),
+                            "suggested_tp": float(trade.take_profit),
+                            "risk_reward": float(trade.rr_ratio),
+                            "notes": f"+{milestone} gold pips reached at {price:.2f}. ModFlow continues managing the trade.",
+                            "signals": [],
+                        }
+                        await store.append_async("XAUUSDT", event, trade)
+                        await asyncio.to_thread(store.set_milestone, int(trade.entry_time_ms), milestone)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("ModFlow milestone monitor failed")
+            store.healthy = False
+        await asyncio.sleep(1.0)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # A hosted worker must never start the desktop dashboard or bind its local-only API.
@@ -186,14 +257,18 @@ async def lifespan(app: FastAPI):
     app.state.event_store = store
     app.state.engine = engine
     app.state.engine_task = asyncio.create_task(engine.start(), name="modflow-gold-engine")
+    app.state.milestone_task = asyncio.create_task(
+        monitor_trade_milestones(engine, store), name="modflow-gold-milestones"
+    )
     try:
         yield
     finally:
         await engine.stop()
-        task = app.state.engine_task
-        if not task.done():
-            task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        for task_name in ("engine_task", "milestone_task"):
+            task = getattr(app.state, task_name)
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         store.close()
 
 
