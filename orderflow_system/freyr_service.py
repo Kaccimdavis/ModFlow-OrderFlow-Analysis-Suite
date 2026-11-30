@@ -16,6 +16,7 @@ import os
 import sqlite3
 import threading
 import time
+import urllib.request
 from contextlib import asynccontextmanager
 from enum import Enum
 from typing import Any
@@ -379,6 +380,54 @@ async def monitor_trade_milestones(app: FastAPI, store: FreyrEventStore) -> None
         await asyncio.sleep(1.0)
 
 
+def _trigger_freyr_signal_scan(url: str, secret: str) -> None:
+    request = urllib.request.Request(
+        url,
+        method="GET",
+        headers={
+            "Authorization": f"Bearer {secret}",
+            "Cache-Control": "no-store",
+            "User-Agent": "ModFlow-Freyr-Event-Dispatcher/1.0",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        status = int(response.status)
+        body = response.read()
+    if status < 200 or status >= 300:
+        raise RuntimeError(f"Freyr signal scan returned HTTP {status}")
+    result = json.loads(body.decode("utf-8"))
+    if not result.get("ok", False):
+        raise RuntimeError("Freyr signal scan did not confirm successful processing")
+
+
+async def dispatch_freyr_events(store: FreyrEventStore) -> None:
+    """Push durable ModFlow outbox events into Freyr; retry until Freyr confirms processing."""
+    url = os.environ.get("FREYR_WEBHOOK_URL", "").strip()
+    secret = os.environ.get("FREYR_CRON_SECRET", "").strip()
+    if not url or not secret:
+        logger.warning("Freyr event push is waiting for FREYR_WEBHOOK_URL and FREYR_CRON_SECRET configuration")
+        while True:
+            await asyncio.sleep(30.0)
+
+    retry_delay = 2.0
+    while True:
+        try:
+            pending = await asyncio.to_thread(store.pending_dispatches, 100)
+            if not pending:
+                retry_delay = 2.0
+                await asyncio.sleep(2.0)
+                continue
+            await asyncio.to_thread(_trigger_freyr_signal_scan, url, secret)
+            await asyncio.to_thread(store.mark_dispatched, pending)
+            retry_delay = 2.0
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Freyr event push failed; retrying in %.1f seconds", retry_delay)
+            await asyncio.sleep(retry_delay)
+            retry_delay = min(retry_delay * 2.0, 60.0)
+
+
 async def monitor_feed_failover(app: FastAPI, store: FreyrEventStore) -> None:
     """Switch from Binance to Hyperliquid after 60 seconds of sustained feed staleness."""
     stale_checks = 0
@@ -443,10 +492,13 @@ async def lifespan(app: FastAPI):
     app.state.failover_task = asyncio.create_task(
         monitor_feed_failover(app, store), name="modflow-gold-feed-failover"
     )
+    app.state.webhook_task = asyncio.create_task(
+        dispatch_freyr_events(store), name="modflow-freyr-event-dispatcher"
+    )
     try:
         yield
     finally:
-        for task_name in ("failover_task", "milestone_task"):
+        for task_name in ("failover_task", "milestone_task", "webhook_task"):
             task = getattr(app.state, task_name)
             if not task.done():
                 task.cancel()
