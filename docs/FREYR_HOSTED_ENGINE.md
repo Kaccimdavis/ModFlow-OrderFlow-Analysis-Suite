@@ -21,11 +21,13 @@ The repository's `render.yaml` defines the public API service, health check, per
 
 1. Connect the ModFlow repository to Render.
 2. Create a Blueprint from `render.yaml` and deploy the `freyr-modflow-sole-engine` branch for integration testing.
-3. Wait for `/health` to return HTTP 200 and report `event_store_healthy: true`. Confirm `market_data_fresh: true` before enabling Freyr publication. The `/v1/signals` endpoint returns 503 when live market data is stale.
-4. In Render, set `FREYR_CRON_SECRET` to the exact value of Freyr's existing Vercel `CRON_SECRET`. `FREYR_WEBHOOK_URL` is prefilled by the Blueprint. Leave `FREYR_WEBHOOK_ENABLED=0` until the Freyr integration is deployed to production; then change it to `1` to enable immediate event delivery.
+3. Wait for `/health` to return HTTP 200 and report `event_store_healthy: true`. Confirm `market_data_fresh: true` and verify the reported live source before proceeding. The `/v1/signals` endpoint returns 503 when live market data is stale.
+4. In Render, set `FREYR_CRON_SECRET` to the exact value of Freyr's existing Vercel `CRON_SECRET`. Keep `FREYR_WEBHOOK_ENABLED=0`.
 5. Copy the generated `FREYR_MODFLOW_SHARED_SECRET` from Render's environment settings into Freyr's Vercel environment as `MODFLOW_SHARED_SECRET`.
 6. Set `MODFLOW_BASE_URL` in Freyr's Vercel environment to the Render service's HTTPS origin, without a trailing slash.
-7. Redeploy Freyr after both variables are configured.
+7. Confirm Vercel production also has `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` configured; browser push delivery cannot work without them. If no existing VAPID pair is available, generate a new pair and have users resubscribe.
+8. Merge/deploy Freyr only after ModFlow health and both `MODFLOW_*` variables are verified. Confirm `/api/modflow` reports `LIVE` and test one new-signal push plus one lifecycle push.
+9. Only then set `FREYR_WEBHOOK_ENABLED=1` in Render to activate immediate event delivery.
 
 Never put the shared secret in source control, logs, a client-side variable, or chat.
 
