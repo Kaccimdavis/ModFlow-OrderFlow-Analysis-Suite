@@ -45,18 +45,22 @@ def _json_value(value: Any) -> Any:
     return value
 
 
-def _verify_request(method: str, path: str, timestamp: str, signature: str) -> bool:
+def _verify_request(method: str, path: str, timestamp: str, nonce: str, signature: str) -> bool:
     secret = os.environ.get("FREYR_MODFLOW_SHARED_SECRET", "")
-    if len(secret) < 32 or not timestamp or not signature:
+    if len(secret) < 32 or not timestamp or not nonce or not signature:
         return False
     try:
         request_time = int(timestamp)
-    except (TypeError, ValueError):
+        # The client sends a canonical UUID nonce; reject malformed values before storage.
+        import uuid
+        if str(uuid.UUID(nonce)) != nonce.lower():
+            return False
+    except (TypeError, ValueError, AttributeError):
         return False
     now = int(time.time())
     if abs(now - request_time) > SIGNATURE_WINDOW_SECONDS:
         return False
-    canonical = f"{timestamp}\n{method.upper()}\n{path}\n".encode("utf-8")
+    canonical = f"{timestamp}\n{nonce}\n{method.upper()}\n{path}\n".encode("utf-8")
     expected = hmac.new(secret.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)
 
@@ -83,7 +87,34 @@ class FreyrEventStore:
             "CREATE TABLE IF NOT EXISTS freyr_milestones ("
             "entry_time_ms INTEGER PRIMARY KEY, milestone_pips INTEGER NOT NULL)"
         )
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS freyr_nonces ("
+            "nonce TEXT PRIMARY KEY, created_at_s INTEGER NOT NULL)"
+        )
         self._db.commit()
+
+    def claim_nonce(self, nonce: str, now_seconds: int | None = None) -> bool:
+        """Atomically claim a signed request nonce; duplicate requests are rejected."""
+        now = int(now_seconds if now_seconds is not None else time.time())
+        cutoff = now - (SIGNATURE_WINDOW_SECONDS * 2)
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                self._db.execute("DELETE FROM freyr_nonces WHERE created_at_s < ?", (cutoff,))
+                self._db.execute(
+                    "INSERT INTO freyr_nonces(nonce, created_at_s) VALUES (?, ?)",
+                    (nonce, now),
+                )
+                self._db.commit()
+                self.healthy = True
+                return True
+            except sqlite3.IntegrityError:
+                self._db.rollback()
+                return False
+            except Exception:
+                self._db.rollback()
+                self.healthy = False
+                raise
 
     def append(self, symbol: str, aggregate: Any, trade: Any) -> None:
         payload = _json_value(aggregate)
@@ -354,10 +385,21 @@ async def health(request: Request):
 async def signals(
     request: Request,
     x_freyr_timestamp: str = Header(default=""),
+    x_freyr_nonce: str = Header(default=""),
     x_freyr_signature: str = Header(default=""),
 ):
-    if not _verify_request("GET", "/v1/signals", x_freyr_timestamp, x_freyr_signature):
+    if not _verify_request("GET", "/v1/signals", x_freyr_timestamp, x_freyr_nonce, x_freyr_signature):
         raise HTTPException(status_code=401, detail="Invalid or expired ModFlow signature")
+
+    store: FreyrEventStore = request.app.state.event_store
+    try:
+        if not store.claim_nonce(x_freyr_nonce):
+            raise HTTPException(status_code=401, detail="Replayed ModFlow request nonce")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("ModFlow nonce store unavailable")
+        raise HTTPException(status_code=503, detail="ModFlow authentication store unavailable") from exc
 
     engine: OrderflowSystem | None = getattr(request.app.state, "engine", None)
     if engine is None or not engine._running:
@@ -369,7 +411,6 @@ async def signals(
     if pipeline is None or pipeline._tick_count <= 0 or age_ms is None or age_ms > 180_000:
         raise HTTPException(status_code=503, detail="Gold market data is unavailable or stale; publication is blocked")
 
-    store: FreyrEventStore = request.app.state.event_store
     if not store.healthy:
         raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy; publication is blocked")
     rows = store.latest_events(MAX_SIGNAL_ROWS)
