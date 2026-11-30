@@ -555,9 +555,16 @@ class SignalAggregator:
             TradePhase.POSITION_OPEN, TradePhase.BREAK_EVEN, TradePhase.TRAILING
         ):
             return None
+        entry = float(trade.entry_price)
         stop = float(trade.stop_loss)
         target = float(trade.take_profit)
-        if not math.isfinite(stop) or not math.isfinite(target) or stop <= 0 or target <= 0:
+        risk_reward = float(trade.rr_ratio)
+        if (
+            not math.isfinite(entry) or entry <= 0
+            or not math.isfinite(stop) or not math.isfinite(target)
+            or stop <= 0 or target <= 0
+            or not math.isfinite(risk_reward) or risk_reward < 0
+        ):
             return None
         if (trade.direction == Side.BUY and stop >= target) or (
             trade.direction == Side.SELL and stop <= target
@@ -595,10 +602,10 @@ class SignalAggregator:
             direction=trade.direction,
             composite_score=0.0,
             action=action,
-            entry_price=float(trade.entry_price),
-            suggested_sl=float(trade.stop_loss),
-            suggested_tp=float(trade.take_profit),
-            risk_reward=float(trade.rr_ratio),
+            entry_price=entry,
+            suggested_sl=stop,
+            suggested_tp=target,
+            risk_reward=risk_reward,
             observed_price=price,
             notes=f"{reason} Exit price: {price:.2f}. ModFlow closed the trade.",
         )
