@@ -431,7 +431,7 @@ async def dispatch_freyr_events(store: FreyrEventStore) -> None:
     retry_delay = 2.0
     while True:
         try:
-            pending = await asyncio.to_thread(store.pending_dispatches, 100)
+            pending = await asyncio.to_thread(store.pending_dispatches, 1000)
             if not pending:
                 retry_delay = 2.0
                 await asyncio.sleep(2.0)
