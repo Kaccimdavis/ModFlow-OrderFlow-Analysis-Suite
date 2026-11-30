@@ -19,6 +19,9 @@ from orderflow_system.freyr_service import (
     _verify_request,
     _signed_json_response,
     ANALYSIS_CANDLE_HISTORY,
+    ANALYSIS_MIN_HISTORY,
+    _parse_binance_analysis_klines,
+    _parse_hyperliquid_analysis_candles,
 )
 
 
@@ -241,3 +244,28 @@ def test_analysis_market_data_response_is_bound_to_its_endpoint(monkeypatch):
 
 def test_analysis_market_data_exposes_enough_history_for_four_hour_chart_reviews():
     assert ANALYSIS_CANDLE_HISTORY >= 60 * 15
+
+
+def test_analysis_history_window_covers_four_hour_review():
+    assert ANALYSIS_CANDLE_HISTORY >= ANALYSIS_MIN_HISTORY
+    assert ANALYSIS_MIN_HISTORY >= 60 * 60 * 15 + 240
+
+
+def test_binance_analysis_candles_preserve_aggressor_side_volume():
+    candles = _parse_binance_analysis_klines([
+        [60000, "2300", "2310", "2290", "2305", "10", 119999, "23000", 100, "6", "13800", "0"]
+    ])
+    assert len(candles) == 1
+    assert candles[0].buy_volume == 6
+    assert candles[0].sell_volume == 4
+
+
+def test_hyperliquid_analysis_candles_do_not_fabricate_aggressor_volume():
+    candles = _parse_hyperliquid_analysis_candles([
+        {"t": 60000, "T": 119999, "s": "xyz:GOLD", "i": "1m", "o": "2300", "h": "2310",
+         "l": "2290", "c": "2305", "v": "10", "n": 100}
+    ])
+    assert len(candles) == 1
+    assert candles[0].volume == 10
+    assert candles[0].buy_volume == 0
+    assert candles[0].sell_volume == 0
