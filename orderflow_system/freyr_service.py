@@ -330,10 +330,12 @@ async def health(request: Request):
     observed_ms = int(latest.timestamp_ms) if latest else 0
     age_ms = max(0, int(time.time() * 1000) - observed_ms) if observed_ms else None
     store: FreyrEventStore = request.app.state.event_store
-    live = bool(engine._running and pipeline._tick_count > 0 and age_ms is not None and age_ms <= 180_000 and store.healthy)
+    market_data_fresh = bool(pipeline._tick_count > 0 and age_ms is not None and age_ms <= 180_000)
+    ready = bool(engine._running and store.healthy)
     payload = {
-        "ok": live,
+        "ok": ready,
         "event_store_healthy": store.healthy,
+        "market_data_fresh": market_data_fresh,
         "engine": "running" if engine._running else "starting",
         "symbol": "XAUUSD",
         "source": "Hyperliquid xyz:GOLD",
@@ -342,7 +344,7 @@ async def health(request: Request):
         "data_age_ms": age_ms,
         "generated_at": int(time.time() * 1000),
     }
-    return JSONResponse(payload, status_code=200 if live else 503)
+    return JSONResponse(payload, status_code=200 if ready else 503)
 
 
 @app.get("/v1/signals")
