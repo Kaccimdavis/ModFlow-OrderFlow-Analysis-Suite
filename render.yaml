@@ -7,7 +7,6 @@ services:
     dockerfilePath: ./Dockerfile.freyr
     dockerContext: .
     healthCheckPath: /health
-    maxShutdownDelaySeconds: 120
     autoDeployTrigger: commit
     disk:
       name: modflow-state
