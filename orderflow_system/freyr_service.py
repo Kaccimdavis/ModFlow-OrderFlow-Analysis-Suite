@@ -215,6 +215,7 @@ async def monitor_trade_milestones(engine: OrderflowSystem, store: FreyrEventSto
                             "composite_score": 0.0,
                             "action": "milestone",
                             "entry_price": float(trade.entry_price),
+                            "observed_price": price,
                             "suggested_sl": float(trade.stop_loss),
                             "suggested_tp": float(trade.take_profit),
                             "risk_reward": float(trade.rr_ratio),
