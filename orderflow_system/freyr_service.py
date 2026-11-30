@@ -612,6 +612,7 @@ async def signals(
         "engine": "modflow",
         "symbol": "XAUUSD",
         "source": request.app.state.market_source,
+        "webhook_configured": bool(os.environ.get("FREYR_WEBHOOK_URL") and os.environ.get("FREYR_CRON_SECRET")),
         "observed_at": observed_ms,
         "data_age_ms": age_ms,
         "signals": [_json_value(row) for row in rows],
