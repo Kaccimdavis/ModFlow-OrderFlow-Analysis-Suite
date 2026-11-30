@@ -44,6 +44,7 @@ ANALYSIS_MIN_HISTORY = 3840  # 16 x 4H bars, allowing for partial edge buckets.
 ANALYSIS_INTERVAL_MS = 60_000
 BINANCE_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
+ANALYSIS_HISTORY_LOCK = asyncio.Lock()
 
 
 def _parse_binance_analysis_klines(rows: list) -> list[Candle]:
@@ -768,15 +769,18 @@ async def analysis_market_data(
     # provide enough history for at least 15 complete 4H candles.
     candles = pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)
     if len(candles) < ANALYSIS_MIN_HISTORY:
-        try:
-            historical = await asyncio.to_thread(fetch_analysis_history, request.app.state.data_source)
-            if len(historical) < ANALYSIS_MIN_HISTORY:
-                raise ValueError(f"Only {len(historical)} historical 1m candles were returned")
-            pipeline.candle_builder.load_historical_candles(historical)
+        async with ANALYSIS_HISTORY_LOCK:
             candles = pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)
-        except Exception as exc:
-            logger.warning("ModFlow screenshot-analysis history backfill unavailable: %s", exc)
-            raise HTTPException(status_code=503, detail="ModFlow has insufficient verified candle history for the selected chart timeframe") from exc
+            if len(candles) < ANALYSIS_MIN_HISTORY:
+                try:
+                    historical = await asyncio.to_thread(fetch_analysis_history, request.app.state.data_source)
+                    if len(historical) < ANALYSIS_MIN_HISTORY:
+                        raise ValueError(f"Only {len(historical)} historical 1m candles were returned")
+                    pipeline.candle_builder.load_historical_candles(historical)
+                    candles = pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)
+                except Exception as exc:
+                    logger.warning("ModFlow screenshot-analysis history backfill unavailable: %s", exc)
+                    raise HTTPException(status_code=503, detail="ModFlow has insufficient verified candle history for the selected chart timeframe") from exc
     if len(candles) < ANALYSIS_MIN_HISTORY:
         raise HTTPException(status_code=503, detail="ModFlow has insufficient closed candle history")
     book = pipeline.orderbook_tracker.latest_snapshot
