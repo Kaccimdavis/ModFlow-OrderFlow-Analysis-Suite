@@ -84,7 +84,7 @@ def _verify_request(method: str, path: str, timestamp: str, nonce: str, signatur
 
 def _signed_json_response(payload: dict[str, Any], timestamp: str, nonce: str) -> Response:
     """Bind the response body to the authenticated request with a SHA-256 content hash."""
-    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     content_hash = hashlib.sha256(body).hexdigest()
     canonical = f"{timestamp}\n{nonce}\nGET\n/v1/signals\n{content_hash}\n".encode("utf-8")
     secret = os.environ["FREYR_MODFLOW_SHARED_SECRET"].encode("utf-8")
