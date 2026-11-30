@@ -189,10 +189,29 @@ class FreyrEventStore:
     def latest_events(self, limit: int = MAX_SIGNAL_ROWS) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT payload FROM freyr_events ORDER BY timestamp_ms DESC LIMIT ?",
+                "SELECT event_id, payload FROM freyr_events ORDER BY timestamp_ms DESC LIMIT ?",
                 (max(1, min(limit, MAX_SIGNAL_ROWS)),),
             ).fetchall()
-        return [json.loads(row[0]) for row in reversed(rows)]
+        events = []
+        for event_id, raw_payload in reversed(rows):
+            payload = json.loads(raw_payload)
+            payload["event_id"] = str(event_id)
+            events.append(payload)
+        return events
+
+    def pending_events(self, limit: int = 1000) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT event_id, payload FROM freyr_events WHERE dispatched_at_ms IS NULL "
+                "ORDER BY timestamp_ms ASC LIMIT ?",
+                (max(1, min(limit, 5000)),),
+            ).fetchall()
+        events = []
+        for event_id, raw_payload in rows:
+            payload = json.loads(raw_payload)
+            payload["event_id"] = str(event_id)
+            events.append(payload)
+        return events
 
     def load_trade(self, symbol: str) -> dict[str, Any] | None:
         with self._lock:
@@ -254,7 +273,7 @@ class FreyrEventStore:
             rows = self._db.execute(
                 "SELECT event_id FROM freyr_events WHERE dispatched_at_ms IS NULL "
                 "ORDER BY timestamp_ms ASC LIMIT ?",
-                (max(1, min(limit, 500)),),
+                (max(1, min(limit, 1000)),),
             ).fetchall()
         return [str(row[0]) for row in rows]
 
