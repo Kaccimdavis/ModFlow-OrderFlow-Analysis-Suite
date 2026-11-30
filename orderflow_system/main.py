@@ -926,6 +926,12 @@ class OrderflowSystem:
 
             if agg:
                 trade = self.aggregator.get_active_trade(symbol)
+                persist_aggregate = getattr(self, "_on_aggregated_signal", None)
+                if persist_aggregate is not None:
+                    try:
+                        await persist_aggregate(symbol, agg, trade)
+                    except Exception:
+                        logger.exception("ModFlow signal event persistence failed for %s", symbol)
                 await self.telegram.send_signal_alert(symbol, agg, bias, trade)
 
                 # Broadcast signal + trade state to dashboard
