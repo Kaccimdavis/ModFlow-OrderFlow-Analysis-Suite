@@ -555,10 +555,15 @@ class SignalAggregator:
             TradePhase.POSITION_OPEN, TradePhase.BREAK_EVEN, TradePhase.TRAILING
         ):
             return None
-        entry = float(trade.entry_price)
-        stop = float(trade.stop_loss)
-        target = float(trade.take_profit)
-        risk_reward = float(trade.rr_ratio)
+        if trade.direction not in (Side.BUY, Side.SELL):
+            return None
+        try:
+            entry = float(trade.entry_price)
+            stop = float(trade.stop_loss)
+            target = float(trade.take_profit)
+            risk_reward = float(trade.rr_ratio)
+        except (TypeError, ValueError):
+            return None
         if (
             not math.isfinite(entry) or entry <= 0
             or not math.isfinite(stop) or not math.isfinite(target)
