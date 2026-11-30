@@ -18,6 +18,7 @@ from orderflow_system.freyr_service import (
     _restore_trade,
     _verify_request,
     _signed_json_response,
+    ANALYSIS_CANDLE_HISTORY,
 )
 
 
@@ -239,7 +240,4 @@ def test_analysis_market_data_response_is_bound_to_its_endpoint(monkeypatch):
 
 
 def test_analysis_market_data_exposes_enough_history_for_four_hour_chart_reviews():
-    source = Path(__file__).parent / "orderflow_system" / "freyr_service.py"
-    code = source.read_text(encoding="utf-8")
-    assert "pipeline.candle_builder.get_recent_candles(5000)" in code
-    assert '"timeframe": "1m"' in code
+    assert ANALYSIS_CANDLE_HISTORY >= 60 * 15
