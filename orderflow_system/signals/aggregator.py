@@ -44,8 +44,10 @@ class AggregatedSignal:
     qualified_level: Optional[QualifiedLevel] = None
     signals: list[Signal] = field(default_factory=list)
     action: str = ""                    # 'enter', 'break_even', 'trail', 'exit', 'alert_only'
+    entry_price: float = 0.0
     suggested_sl: float = 0.0
     suggested_tp: float = 0.0
+    risk_reward: float = 0.0
     notes: str = ""
     #: The instrument this aggregate was raised for. `symbol` is the name on the wire (the UI
     #: reads it, the demo rows and the WebSocket envelope use it) and GET /api/signals/<symbol>
@@ -241,8 +243,10 @@ class SignalAggregator:
             qualified_level=nearest,
             signals=[signal],
             action="enter",
+            entry_price=current_price,
             suggested_sl=sl,
             suggested_tp=tp,
+            risk_reward=trade.rr_ratio,
             notes=(
                 f"ENTRY SIGNAL: Absorption at {nearest.level_type.value} "
                 f"({nearest.price:.2f}). Score: {score:.0f}. "
@@ -303,8 +307,10 @@ class SignalAggregator:
             qualified_level=nearest_level,
             signals=[signal],
             action="enter",
+            entry_price=current_price,
             suggested_sl=sl,
             suggested_tp=tp,
+            risk_reward=trade.rr_ratio,
             notes=(
                 f"ENTRY: Absorption confirmed at watched level "
                 f"{nearest_level.price:.2f}. Attempts: {len(trade.absorption_signals)}"
