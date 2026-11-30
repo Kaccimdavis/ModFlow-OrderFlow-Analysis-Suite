@@ -83,11 +83,11 @@ def _verify_request(method: str, path: str, timestamp: str, nonce: str, signatur
     return hmac.compare_digest(expected, signature)
 
 
-def _signed_json_response(payload: dict[str, Any], timestamp: str, nonce: str) -> Response:
+def _signed_json_response(payload: dict[str, Any], timestamp: str, nonce: str, path: str = "/v1/signals") -> Response:
     """Bind the response body to the authenticated request with a SHA-256 content hash."""
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     content_hash = hashlib.sha256(body).hexdigest()
-    canonical = f"{timestamp}\n{nonce}\nGET\n/v1/signals\n{content_hash}\n".encode("utf-8")
+    canonical = f"{timestamp}\n{nonce}\nGET\n{path}\n{content_hash}\n".encode("utf-8")
     secret = os.environ["FREYR_MODFLOW_SHARED_SECRET"].encode("utf-8")
     signature = hmac.new(secret, canonical, hashlib.sha256).hexdigest()
     return Response(
@@ -632,3 +632,60 @@ async def signals(
         "active_trade": _json_value(active_trade) if active_trade is not None else None,
         "generated_at": int(time.time() * 1000),
     }, x_freyr_timestamp, x_freyr_nonce)
+
+
+@app.get("/v1/analysis/market-data")
+async def analysis_market_data(
+    request: Request,
+    x_freyr_timestamp: str = Header(default=""),
+    x_freyr_nonce: str = Header(default=""),
+    x_freyr_signature: str = Header(default=""),
+):
+    """Authenticated read-only XAUUSD candles and live L2 for Freyr's screenshot-review engines."""
+    path = "/v1/analysis/market-data"
+    if not _verify_request("GET", path, x_freyr_timestamp, x_freyr_nonce, x_freyr_signature):
+        raise HTTPException(status_code=401, detail="Invalid or expired ModFlow signature")
+
+    store: FreyrEventStore = request.app.state.event_store
+    try:
+        if not store.claim_nonce(x_freyr_nonce):
+            raise HTTPException(status_code=401, detail="Replayed ModFlow request nonce")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("ModFlow analysis nonce store unavailable")
+        raise HTTPException(status_code=503, detail="ModFlow authentication store unavailable") from exc
+
+    engine: OrderflowSystem | None = getattr(request.app.state, "engine", None)
+    if engine is None or not engine._running:
+        raise HTTPException(status_code=503, detail="ModFlow engine is not running")
+    pipeline = engine.pipelines.get("XAUUSDT")
+    latest = engine._last_candles.get("XAUUSDT")
+    observed_ms = int(latest.timestamp_ms) if latest else 0
+    age_ms = max(0, int(time.time() * 1000) - observed_ms) if observed_ms else None
+    if pipeline is None or pipeline._tick_count <= 0 or age_ms is None or age_ms > 180_000:
+        raise HTTPException(status_code=503, detail="Gold market data is unavailable or stale")
+    if not store.healthy:
+        raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy")
+
+    candles = pipeline.candle_builder.get_recent_candles(500)
+    if len(candles) < 15:
+        raise HTTPException(status_code=503, detail="ModFlow has insufficient closed candle history")
+    book = pipeline.orderbook_tracker.latest_snapshot
+    book_age_ms = max(0, int(time.time() * 1000) - int(book.timestamp_ms)) if book else None
+    live_book = book if book is not None and not book.stale and book_age_ms is not None and book_age_ms <= 60_000 else None
+
+    return _signed_json_response({
+        "ok": True,
+        "engine": "modflow",
+        "symbol": "XAUUSD",
+        "provider_symbol": "XAUUSDT",
+        "timeframe": "1m",
+        "source": request.app.state.market_source,
+        "observed_at": observed_ms,
+        "data_age_ms": age_ms,
+        "candles": [_json_value(candle) for candle in candles],
+        "orderbook": _json_value(live_book) if live_book is not None else None,
+        "orderbook_age_ms": book_age_ms if live_book is not None else None,
+        "generated_at": int(time.time() * 1000),
+    }, x_freyr_timestamp, x_freyr_nonce, path=path)
