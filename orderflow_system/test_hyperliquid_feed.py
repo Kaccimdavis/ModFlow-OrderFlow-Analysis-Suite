@@ -169,10 +169,18 @@ async def _run_feed(frames, *, meta=None, symbols=("BTCUSDT",), stale_after_s=10
     feed = HyperliquidFeed(symbols=list(symbols), on_tick=on_tick, on_orderbook=on_book,
                            stale_after_s=stale_after_s, **kwargs)
 
-    def default_meta():                                          # no network in tests
-        return LISTING
+    def default_meta(dex=""):                                   # no network in tests
+        return {"universe": []} if dex else LISTING
 
-    feed._fetch_meta = meta or default_meta
+    if meta is None:
+        feed._fetch_meta = default_meta
+    else:
+        def compatible_meta(dex=""):
+            try:
+                return meta(dex)
+            except TypeError:
+                return meta()
+        feed._fetch_meta = compatible_meta
     session = await feed_start(feed, connect, frames)
     return feed, ws, ticks, books, session
 
@@ -390,6 +398,28 @@ def test_a_closed_socket_marks_every_book_stale():
 
 
 # ── the listing: what may be subscribed, and what the venue will not trade ─────────────────────
+def test_gold_maps_to_the_xyz_hip3_coin():
+    assert HyperliquidFeed.to_venue_symbol("XAUUSDT") == "xyz:GOLD"
+    assert HyperliquidFeed.to_venue_symbol("xyz:gold") == "xyz:GOLD"
+
+
+def test_hip3_meta_is_merged_with_a_qualified_coin_name():
+    async def main():
+        feed = HyperliquidFeed(symbols=["XAUUSDT"])
+        def meta(dex=""):
+            if dex == "xyz":
+                return {"universe": [{"name": "GOLD", "szDecimals": 4}]}
+            return LISTING
+        feed._fetch_meta = meta
+        await feed._load_universe()
+        feed._wire_coins()
+        return feed
+
+    feed = asyncio.run(main())
+    assert feed._universe["xyz:GOLD"] == 4
+    assert feed._coin_symbols["xyz:GOLD"] == "XAUUSDT"
+
+
 def test_the_symbol_mapping_strips_only_the_quote():
     assert HyperliquidFeed.to_venue_symbol("btcusdt") == "BTC"
     assert HyperliquidFeed.to_venue_symbol("BTCUSD") == "BTC"
