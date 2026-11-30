@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from enum import Enum
 
 from orderflow_system.data.models import Signal, SignalType, Side, TradePhase, TradeState
+from orderflow_system.config.settings import DataSource
 from orderflow_system.main import _freyr_entry_session_open, trade_exit_reason
 from orderflow_system.signals.aggregator import AggregatedSignal
 from orderflow_system.freyr_service import (
