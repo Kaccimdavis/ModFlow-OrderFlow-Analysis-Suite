@@ -555,6 +555,14 @@ class SignalAggregator:
             TradePhase.POSITION_OPEN, TradePhase.BREAK_EVEN, TradePhase.TRAILING
         ):
             return None
+        stop = float(trade.stop_loss)
+        target = float(trade.take_profit)
+        if not math.isfinite(stop) or not math.isfinite(target) or stop <= 0 or target <= 0:
+            return None
+        if (trade.direction == Side.BUY and stop >= target) or (
+            trade.direction == Side.SELL and stop <= target
+        ):
+            return None
 
         if trade.direction == Side.BUY:
             stop_hit = price <= trade.stop_loss
