@@ -132,6 +132,7 @@ async def signals(
         raise HTTPException(status_code=503, detail="Gold market data is unavailable or stale; publication is blocked")
 
     rows = list(engine.aggregator._signal_history[-MAX_SIGNAL_ROWS:])
+    active_trade = engine.aggregator.get_active_trade("XAUUSDT")
     return {
         "ok": True,
         "engine": "modflow",
@@ -140,5 +141,6 @@ async def signals(
         "observed_at": observed_ms,
         "data_age_ms": age_ms,
         "signals": [_json_value(row) for row in rows],
+        "active_trade": _json_value(active_trade) if active_trade is not None else None,
         "generated_at": int(time.time() * 1000),
     }
