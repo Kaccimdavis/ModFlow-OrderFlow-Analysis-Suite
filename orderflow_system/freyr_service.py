@@ -238,12 +238,30 @@ def _restore_trade(raw: dict[str, Any]):
     )
 
 
-async def monitor_trade_milestones(engine: OrderflowSystem, store: FreyrEventStore) -> None:
+def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSystem:
+    engine = OrderflowSystem(instruments=[get_gold_config()], data_source=source)
+    engine.aggregator.min_composite_score = 70.0
+    saved_trade = store.load_trade("XAUUSDT")
+    if saved_trade:
+        engine.aggregator._active_trades["XAUUSDT"] = _restore_trade(saved_trade)
+    previous_events = store.latest_events(1)
+    if previous_events:
+        engine.aggregator._last_signal_time["XAUUSDT"] = int(previous_events[-1].get("timestamp_ms") or 0)
+
+    async def persist_aggregate(symbol: str, aggregate: Any, trade: Any) -> None:
+        await store.append_async(symbol, aggregate, trade)
+
+    engine._on_aggregated_signal = persist_aggregate
+    return engine
+
+
+async def monitor_trade_milestones(app: FastAPI, store: FreyrEventStore) -> None:
     """Emit durable +20-pip gold milestones from ModFlow's live trade state."""
     pip_size = 0.1
     milestone_step = 20
     while True:
         try:
+            engine: OrderflowSystem = app.state.engine
             pipeline = engine.pipelines.get("XAUUSDT")
             trade = engine.aggregator.get_active_trade("XAUUSDT")
             if pipeline is not None and trade is not None and engine._running:
@@ -286,47 +304,87 @@ async def monitor_trade_milestones(engine: OrderflowSystem, store: FreyrEventSto
         await asyncio.sleep(1.0)
 
 
+async def monitor_feed_failover(app: FastAPI, store: FreyrEventStore) -> None:
+    """Switch from Binance to the configured Hyperliquid fallback after sustained staleness."""
+    stale_checks = 0
+    while True:
+        try:
+            await asyncio.sleep(15.0)
+            if app.state.data_source != DataSource.BINANCE:
+                continue
+            engine: OrderflowSystem = app.state.engine
+            pipeline = engine.pipelines.get("XAUUSDT")
+            latest = engine._last_candles.get("XAUUSDT")
+            age_ms = int(time.time() * 1000) - int(latest.timestamp_ms) if latest else None
+            fresh = bool(
+                engine._running and pipeline is not None and pipeline._tick_count > 0
+                and age_ms is not None and 0 <= age_ms <= 180_000
+            )
+            stale_checks = 0 if fresh else stale_checks + 1
+            if stale_checks < 4:
+                continue
+
+            logger.warning("Binance XAUUSDT feed stale for 60 seconds; switching ModFlow to Hyperliquid xyz:GOLD")
+            try:
+                await engine.stop()
+            except Exception:
+                logger.exception("Failed to stop stale Binance ModFlow engine")
+            old_task = app.state.engine_task
+            if not old_task.done():
+                old_task.cancel()
+            await asyncio.gather(old_task, return_exceptions=True)
+
+            fallback = build_gold_engine(DataSource.HYPERLIQUID, store)
+            app.state.engine = fallback
+            app.state.data_source = DataSource.HYPERLIQUID
+            app.state.market_source = "Hyperliquid xyz:GOLD"
+            app.state.engine_task = asyncio.create_task(fallback.start(), name="modflow-gold-hyperliquid-fallback")
+            stale_checks = 0
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("ModFlow primary-to-fallback feed switch failed")
+            await asyncio.sleep(15.0)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # A hosted worker must never start the desktop dashboard or bind its local-only API.
     runtime_settings.DASHBOARD.enabled = False
     runtime_settings.DB_PATH = os.environ.get("MODFLOW_DB_PATH", "/data/modflow.db")
     os.environ.setdefault("FREYR_MODFLOW_SESSIONS_ONLY", "1")
-    source = await probe_gold_data_source()
-    engine = OrderflowSystem(
-        instruments=[get_gold_config()],
-        data_source=source,
-    )
-    # Preserve the agreed 70% floor inside the sole decision engine, never in Freyr.
-    engine.aggregator.min_composite_score = 70.0
     store = FreyrEventStore(os.environ.get("MODFLOW_EVENT_DB_PATH", "/data/modflow-events.sqlite3"))
-    saved_trade = store.load_trade("XAUUSDT")
-    if saved_trade:
-        restored = _restore_trade(saved_trade)
-        engine.aggregator._active_trades["XAUUSDT"] = restored
-    previous_events = store.latest_events(1)
-    if previous_events:
-        engine.aggregator._last_signal_time["XAUUSDT"] = int(previous_events[-1].get("timestamp_ms") or 0)
-    async def persist_aggregate(symbol: str, aggregate: Any, trade: Any) -> None:
-        await store.append_async(symbol, aggregate, trade)
-    engine._on_aggregated_signal = persist_aggregate
+    source = await probe_gold_data_source()
+    engine = build_gold_engine(source, store)
+
     app.state.event_store = store
     app.state.engine = engine
+    app.state.data_source = source
     app.state.market_source = "Binance USDⓈ-M XAUUSDT" if source == DataSource.BINANCE else "Hyperliquid xyz:GOLD"
     app.state.engine_task = asyncio.create_task(engine.start(), name="modflow-gold-engine")
     app.state.milestone_task = asyncio.create_task(
-        monitor_trade_milestones(engine, store), name="modflow-gold-milestones"
+        monitor_trade_milestones(app, store), name="modflow-gold-milestones"
+    )
+    app.state.failover_task = asyncio.create_task(
+        monitor_feed_failover(app, store), name="modflow-gold-feed-failover"
     )
     try:
         yield
     finally:
-        await engine.stop()
-        for task_name in ("engine_task", "milestone_task"):
+        for task_name in ("failover_task", "milestone_task"):
             task = getattr(app.state, task_name)
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        store.close()
+        current_engine: OrderflowSystem = app.state.engine
+        try:
+            await current_engine.stop()
+        finally:
+            task = app.state.engine_task
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            store.close()
 
 
 app = FastAPI(
