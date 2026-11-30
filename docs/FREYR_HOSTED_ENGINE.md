@@ -11,7 +11,7 @@ Freyr's Next.js application is the user interface and notification inbox. This s
 - Feed selection: checks Binance `XAUUSDT` at startup and switches to Hyperliquid `xyz:GOLD` after 60 seconds of sustained Binance feed staleness
 - Publication floor: 70%, enforced inside ModFlow
 - State and event outbox: SQLite files under `/data`
-- Notifications: ModFlow pushes outbox events to Freyr immediately; Vercel's daily cron is only a reconciliation fallback
+- Notifications: ModFlow pushes outbox events to Freyr immediately; GitHub Actions scans every five minutes as a fallback, with Vercel's daily cron as an additional reconciliation fallback
 - Persistent Gold milestones: first +20 pips, then every additional +20 pips, with catch-up after reconnect/restart
 - One replica only while using the local persistent SQLite volume
 
