@@ -24,6 +24,6 @@ services:
       - key: FREYR_WEBHOOK_URL
         value: https://freyyy.vercel.app/api/cron/signals
       - key: FREYR_WEBHOOK_ENABLED
-        value: "1"
+        value: "0"
       - key: FREYR_CRON_SECRET
         sync: false
