@@ -7,12 +7,14 @@ from datetime import datetime, timezone
 from enum import Enum
 
 from orderflow_system.data.models import Signal, SignalType, Side, TradePhase, TradeState
+from orderflow_system.config.settings import DataSource
 from orderflow_system.main import _freyr_entry_session_open
 from orderflow_system.signals.aggregator import AggregatedSignal
 from orderflow_system.freyr_service import (
     FreyrEventStore,
     _json_value,
     _milestone_pips,
+    choose_gold_data_source,
     _restore_trade,
     _verify_request,
     _signed_json_response,
@@ -182,3 +184,9 @@ def test_modflow_response_binds_body_hash_to_request_nonce(monkeypatch):
     assert response.headers["x-modflow-nonce"] == nonce
     assert response.headers["x-modflow-content-sha256"] == content_hash
     assert hmac.compare_digest(response.headers["x-modflow-signature"], expected)
+
+
+def test_binance_gold_is_primary_and_hyperliquid_is_fallback():
+    assert choose_gold_data_source({"XAUUSDT": True}) is DataSource.BINANCE
+    assert choose_gold_data_source({"XAUUSDT": False}) is DataSource.HYPERLIQUID
+    assert choose_gold_data_source({}) is DataSource.HYPERLIQUID
