@@ -133,7 +133,6 @@ class FreyrEventStore:
                 "SELECT milestone_pips FROM freyr_milestones WHERE entry_time_ms = ?",
                 (entry_time_ms,),
             ).fetchone()
-        self.healthy = True
         return int(row[0]) if row else 0
 
     def append_milestone(self, entry_time_ms: int, milestone_pips: int, symbol: str, event: dict[str, Any], trade: Any) -> bool:
