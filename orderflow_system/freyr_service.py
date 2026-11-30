@@ -409,7 +409,7 @@ def _trigger_freyr_signal_scan(url: str, secret: str) -> None:
             "User-Agent": "ModFlow-Freyr-Event-Dispatcher/1.0",
         },
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=70) as response:
         status = int(response.status)
         body = response.read()
     if status < 200 or status >= 300:
