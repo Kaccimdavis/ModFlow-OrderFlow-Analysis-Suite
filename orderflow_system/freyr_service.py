@@ -169,6 +169,8 @@ async def lifespan(app: FastAPI):
         instruments=[get_gold_config()],
         data_source=DataSource.HYPERLIQUID,
     )
+    # Preserve the agreed 70% floor inside the sole decision engine, never in Freyr.
+    engine.aggregator.min_composite_score = 70.0
     store = FreyrEventStore(os.environ.get("MODFLOW_EVENT_DB_PATH", "/data/modflow-events.sqlite3"))
     saved_trade = store.load_trade("XAUUSDT")
     if saved_trade:
