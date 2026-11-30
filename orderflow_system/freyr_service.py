@@ -31,6 +31,7 @@ from orderflow_system.main import OrderflowSystem
 
 SIGNATURE_WINDOW_SECONDS = 60
 MAX_SIGNAL_ROWS = 100
+ANALYSIS_CANDLE_HISTORY = 5000  # Enough for 15 complete 4H candles from 1m data.
 
 logger = logging.getLogger(__name__)
 
@@ -670,7 +671,7 @@ async def analysis_market_data(
 
     # Four screenshot slots include 4H. At 1m resolution, 5,000 closed bars
     # provide enough history for at least 15 complete 4H candles.
-    candles = pipeline.candle_builder.get_recent_candles(5000)
+    candles = pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)
     if len(candles) < 15:
         raise HTTPException(status_code=503, detail="ModFlow has insufficient closed candle history")
     book = pipeline.orderbook_tracker.latest_snapshot
