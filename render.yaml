@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: modflow-freyr-engine
+    runtime: docker
+    plan: starter
+    region: singapore
+    dockerfilePath: ./Dockerfile.freyr
+    healthCheckPath: /health
+    autoDeploy: true
+    disk:
+      name: modflow-state
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: FREYR_MODFLOW_SHARED_SECRET
+        generateValue: true
+      - key: MODFLOW_DB_PATH
+        value: /data/modflow.db
+      - key: MODFLOW_EVENT_DB_PATH
+        value: /data/modflow-events.sqlite3
+      - key: FREYR_MODFLOW_SESSIONS_ONLY
+        value: "1"
