@@ -183,6 +183,22 @@ class FreyrEventStore:
             self._db.close()
 
 
+def choose_gold_data_source(binance_symbols: dict[str, bool]) -> DataSource:
+    """Prefer Binance XAUUSDT; use Hyperliquid xyz:GOLD when Binance does not list it."""
+    return DataSource.BINANCE if binance_symbols.get("XAUUSDT", False) else DataSource.HYPERLIQUID
+
+
+async def probe_gold_data_source() -> DataSource:
+    try:
+        availability = await asyncio.to_thread(BinanceFeed.validate_symbols, ["XAUUSDT"])
+    except Exception as exc:  # noqa: BLE001 — unavailable primary feed selects the configured fallback
+        logger.warning("Binance XAUUSDT probe failed; selecting Hyperliquid xyz:GOLD: %s", exc)
+        availability = {}
+    source = choose_gold_data_source(availability)
+    logger.info("Freyr Gold primary/fallback source selected: %s", source.value)
+    return source
+
+
 def _milestone_pips(price: float, entry_price: float, direction: str, pip_size: float = 0.1, step: int = 20) -> int:
     if pip_size <= 0 or step <= 0:
         raise ValueError("pip_size and step must be positive")
@@ -276,9 +292,10 @@ async def lifespan(app: FastAPI):
     runtime_settings.DASHBOARD.enabled = False
     runtime_settings.DB_PATH = os.environ.get("MODFLOW_DB_PATH", "/data/modflow.db")
     os.environ.setdefault("FREYR_MODFLOW_SESSIONS_ONLY", "1")
+    source = await probe_gold_data_source()
     engine = OrderflowSystem(
         instruments=[get_gold_config()],
-        data_source=DataSource.HYPERLIQUID,
+        data_source=source,
     )
     # Preserve the agreed 70% floor inside the sole decision engine, never in Freyr.
     engine.aggregator.min_composite_score = 70.0
@@ -295,6 +312,7 @@ async def lifespan(app: FastAPI):
     engine._on_aggregated_signal = persist_aggregate
     app.state.event_store = store
     app.state.engine = engine
+    app.state.market_source = "Binance USDⓈ-M XAUUSDT" if source == DataSource.BINANCE else "Hyperliquid xyz:GOLD"
     app.state.engine_task = asyncio.create_task(engine.start(), name="modflow-gold-engine")
     app.state.milestone_task = asyncio.create_task(
         monitor_trade_milestones(engine, store), name="modflow-gold-milestones"
@@ -341,7 +359,7 @@ async def health(request: Request):
         "market_data_fresh": market_data_fresh,
         "engine": "running" if engine._running else "starting",
         "symbol": "XAUUSD",
-        "source": "Hyperliquid xyz:GOLD",
+        "source": request.app.state.market_source,
         "ticks": pipeline._tick_count,
         "last_candle_at": observed_ms or None,
         "data_age_ms": age_ms,
