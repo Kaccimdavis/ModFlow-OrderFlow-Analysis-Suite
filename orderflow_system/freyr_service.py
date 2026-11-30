@@ -142,7 +142,6 @@ class FreyrEventStore:
                     (nonce, now),
                 )
                 self._db.commit()
-                self.healthy = True
                 return True
             except sqlite3.IntegrityError:
                 self._db.rollback()
