@@ -92,3 +92,13 @@ def test_invalid_stop_or_target_levels_never_close_a_trade():
     trade.stop_loss = 0.0
     assert engine.check_price_exit("XAUUSDT", 120.0) is None
     assert trade.phase is TradePhase.POSITION_OPEN
+
+
+def test_invalid_entry_and_risk_metadata_never_close_a_trade():
+    engine, trade = _engine_with_trade(Side.BUY)
+    trade.entry_price = 0.0
+    assert engine.check_price_exit("XAUUSDT", 120.0) is None
+    trade.entry_price = 100.0
+    trade.rr_ratio = float("nan")
+    assert engine.check_price_exit("XAUUSDT", 120.0) is None
+    assert trade.phase is TradePhase.POSITION_OPEN
