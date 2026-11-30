@@ -66,12 +66,30 @@ from orderflow_system.patterns.sweep import SweepDetector
 from orderflow_system.patterns.exhaustion import ExhaustionDetector
 from orderflow_system.patterns.divergence import DivergenceDetector
 from orderflow_system.signals.profile_framing import ProfileFramingEngine
-from orderflow_system.signals.aggregator import SignalAggregator
+from orderflow_system.signals.aggregator import AggregatedSignal, SignalAggregator
 from orderflow_system.alerts.telegram_bot import TelegramAlertBot
 from orderflow_system.dashboard.websocket_manager import WebSocketManager
 from orderflow_system.dashboard.app import app as dashboard_app, set_system, ws_manager
 
 logger = logging.getLogger("orderflow_system")
+
+
+def trade_exit_reason(direction: Side, price: float, stop_loss: float, take_profit: float) -> str | None:
+    """Return the first protective level crossed on a live tick; invalid levels fail closed."""
+    values = (price, stop_loss, take_profit)
+    if not all(math.isfinite(float(value)) and float(value) > 0 for value in values):
+        return None
+    if direction == Side.BUY:
+        if price <= stop_loss:
+            return "STOP_LOSS_HIT"
+        if price >= take_profit:
+            return "TAKE_PROFIT_HIT"
+    else:
+        if price >= stop_loss:
+            return "STOP_LOSS_HIT"
+        if price <= take_profit:
+            return "TAKE_PROFIT_HIT"
+    return None
 
 
 def _freyr_entry_session_open(now: datetime | None = None) -> bool:
@@ -701,6 +719,37 @@ class OrderflowSystem:
             return
 
         await pipeline.process_tick(tick)
+
+        # ModFlow owns hard-level trade exits; Freyr never evaluates SL/TP.
+        trade = self.aggregator.get_active_trade(symbol)
+        if trade is not None:
+            phase = str(getattr(trade.phase, "value", trade.phase))
+            if phase in {"position_open", "break_even", "trailing"}:
+                exit_reason = trade_exit_reason(
+                    trade.direction, float(tick.price), float(trade.stop_loss), float(trade.take_profit)
+                )
+                if exit_reason:
+                    note = f"{exit_reason}: price {tick.price:.2f}; ModFlow closed the position at its protective level."
+                    trade.close_trade(float(tick.price), note)
+                    exit_event = AggregatedSignal(
+                        timestamp_ms=int(tick.timestamp_ms),
+                        symbol=symbol,
+                        direction=trade.direction,
+                        composite_score=0.0,
+                        signals=[],
+                        action="exit",
+                        entry_price=float(trade.entry_price),
+                        suggested_sl=float(trade.stop_loss),
+                        suggested_tp=float(trade.take_profit),
+                        risk_reward=float(trade.rr_ratio),
+                        notes=note,
+                    )
+                    persist_aggregate = getattr(self, "_on_aggregated_signal", None)
+                    if persist_aggregate is not None:
+                        try:
+                            await persist_aggregate(symbol, exit_event, trade)
+                        except Exception:
+                            logger.exception("ModFlow protective exit persistence failed for %s", symbol)
 
         # Broadcast to dashboard (throttled by ws_manager)
         await self.ws_manager.broadcast_tick(
