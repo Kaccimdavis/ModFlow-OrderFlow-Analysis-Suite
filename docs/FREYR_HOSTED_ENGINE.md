@@ -22,7 +22,7 @@ The repository's `render.yaml` defines the public API service, health check, per
 1. Connect the ModFlow repository to Render.
 2. Create a Blueprint from `render.yaml` and deploy the `freyr-modflow-sole-engine` branch for integration testing.
 3. Wait for `/health` to return HTTP 200 and report `event_store_healthy: true`. Confirm `market_data_fresh: true` before enabling Freyr publication. The `/v1/signals` endpoint returns 503 when live market data is stale.
-4. In Render, set `FREYR_CRON_SECRET` to the exact value of Freyr's existing Vercel `CRON_SECRET`. `FREYR_WEBHOOK_URL` is prefilled by the Blueprint. This lets ModFlow trigger Freyr immediately without depending on frequent Vercel cron schedules.
+4. In Render, set `FREYR_CRON_SECRET` to the exact value of Freyr's existing Vercel `CRON_SECRET`. `FREYR_WEBHOOK_URL` is prefilled by the Blueprint. Leave `FREYR_WEBHOOK_ENABLED=0` until the Freyr integration is deployed to production; then change it to `1` to enable immediate event delivery.
 5. Copy the generated `FREYR_MODFLOW_SHARED_SECRET` from Render's environment settings into Freyr's Vercel environment as `MODFLOW_SHARED_SECRET`.
 6. Set `MODFLOW_BASE_URL` in Freyr's Vercel environment to the Render service's HTTPS origin, without a trailing slash.
 7. Redeploy Freyr after both variables are configured.
@@ -38,6 +38,7 @@ Render provisions these values through the Blueprint:
 - `MODFLOW_EVENT_DB_PATH=/data/modflow-events.sqlite3`
 - `FREYR_MODFLOW_SESSIONS_ONLY=1`
 - `FREYR_WEBHOOK_URL=https://freyyy.vercel.app/api/cron/signals`
+- `FREYR_WEBHOOK_ENABLED=0` until Freyr's production integration is live; set to `1` afterward
 - `FREYR_CRON_SECRET`: manually synced with Vercel's existing `CRON_SECRET`
 
 The container receives its listening port through `PORT`.
