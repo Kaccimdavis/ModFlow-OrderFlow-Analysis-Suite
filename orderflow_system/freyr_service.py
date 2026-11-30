@@ -168,6 +168,9 @@ async def lifespan(app: FastAPI):
     if saved_trade:
         restored = _restore_trade(saved_trade)
         engine.aggregator._active_trades["XAUUSDT"] = restored
+    previous_events = store.latest_events(1)
+    if previous_events:
+        engine.aggregator._last_signal_time["XAUUSDT"] = int(previous_events[-1].get("timestamp_ms") or 0)
     async def persist_aggregate(symbol: str, aggregate: Any, trade: Any) -> None:
         await store.append_async(symbol, aggregate, trade)
     engine._on_aggregated_signal = persist_aggregate
