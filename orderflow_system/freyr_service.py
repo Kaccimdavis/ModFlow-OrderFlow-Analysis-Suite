@@ -16,6 +16,7 @@ import os
 import sqlite3
 import threading
 import time
+import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager
 from enum import Enum
@@ -27,6 +28,7 @@ from fastapi.responses import JSONResponse, Response
 from orderflow_system.config import settings as runtime_settings
 from orderflow_system.config.settings import DataSource, get_gold_config
 from orderflow_system.data.binance_feed import BinanceFeed
+from orderflow_system.data.models import Candle
 from orderflow_system.main import OrderflowSystem
 
 SIGNATURE_WINDOW_SECONDS = 60
@@ -34,6 +36,98 @@ MAX_SIGNAL_ROWS = 100
 ANALYSIS_CANDLE_HISTORY = 5000  # Enough for 15 complete 4H candles from 1m data.
 
 logger = logging.getLogger(__name__)
+
+
+ANALYSIS_CANDLE_HISTORY = 5000
+ANALYSIS_MIN_HISTORY = 3840  # 16 x 4H bars, allowing for partial edge buckets.
+ANALYSIS_INTERVAL_MS = 60_000
+BINANCE_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
+HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
+
+
+def _parse_binance_analysis_klines(rows: list) -> list[Candle]:
+    candles: list[Candle] = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 11:
+            continue
+        try:
+            timestamp = int(row[0])
+            opened, high, low, close = map(float, row[1:5])
+            volume = float(row[5])
+            buy_volume = float(row[9])
+            if timestamp < 0 or not all(math.isfinite(v) for v in (opened, high, low, close, volume, buy_volume)):
+                continue
+            if min(opened, high, low, close) <= 0 or volume < 0 or buy_volume < 0 or buy_volume > volume:
+                continue
+            candles.append(Candle(timestamp_ms=timestamp, open=opened, high=high, low=low, close=close,
+                                  volume=volume, buy_volume=buy_volume, sell_volume=max(0.0, volume - buy_volume)))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return candles
+
+
+def _parse_hyperliquid_analysis_candles(rows: list) -> list[Candle]:
+    candles: list[Candle] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            timestamp = int(row["t"])
+            opened, high, low, close, volume = (float(row[k]) for k in ("o", "h", "l", "c", "v"))
+            if timestamp < 0 or not all(math.isfinite(v) for v in (opened, high, low, close, volume)):
+                continue
+            if min(opened, high, low, close) <= 0 or volume < 0:
+                continue
+            # Hyperliquid candleSnapshot has no taker-side split. Leave it absent so
+            # Freyr's internal ModFlow engine explicitly estimates delta from candle data.
+            candles.append(Candle(timestamp_ms=timestamp, open=opened, high=high, low=low, close=close,
+                                  volume=volume, buy_volume=0.0, sell_volume=0.0))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return candles
+
+
+def _fetch_binance_analysis_history(start_ms: int, end_ms: int) -> list[Candle]:
+    candles: list[Candle] = []
+    cursor = start_ms
+    while cursor < end_ms and len(candles) < ANALYSIS_CANDLE_HISTORY:
+        query = urllib.parse.urlencode({"symbol": "XAUUSDT", "interval": "1m", "startTime": cursor,
+                                        "endTime": end_ms, "limit": 1500})
+        request = urllib.request.Request(f"{BINANCE_KLINES_URL}?{query}",
+                                         headers={"User-Agent": "Freyr-ModFlow/1.0"})
+        with urllib.request.urlopen(request, timeout=12) as response:
+            rows = json.loads(response.read().decode("utf-8"))
+        if not isinstance(rows, list) or not rows:
+            break
+        batch = _parse_binance_analysis_klines(rows)
+        candles.extend(c for c in batch if c.timestamp_ms + ANALYSIS_INTERVAL_MS <= end_ms)
+        next_cursor = int(rows[-1][0]) + ANALYSIS_INTERVAL_MS
+        if next_cursor <= cursor:
+            break
+        cursor = next_cursor
+    return sorted({c.timestamp_ms: c for c in candles}.values(), key=lambda c: c.timestamp_ms)[-ANALYSIS_CANDLE_HISTORY:]
+
+
+def _fetch_hyperliquid_analysis_history(start_ms: int, end_ms: int) -> list[Candle]:
+    payload = json.dumps({"type": "candleSnapshot", "req": {"coin": "xyz:GOLD", "interval": "1m",
+                                                             "startTime": start_ms, "endTime": end_ms}}).encode()
+    request = urllib.request.Request(HYPERLIQUID_INFO_URL, data=payload,
+                                     headers={"Content-Type": "application/json", "User-Agent": "Freyr-ModFlow/1.0"})
+    with urllib.request.urlopen(request, timeout=12) as response:
+        rows = json.loads(response.read().decode("utf-8"))
+    if not isinstance(rows, list):
+        raise ValueError("Hyperliquid returned an invalid candle history payload")
+    candles = _parse_hyperliquid_analysis_candles(rows)
+    candles = [c for c in candles if c.timestamp_ms + ANALYSIS_INTERVAL_MS <= end_ms]
+    return sorted({c.timestamp_ms: c for c in candles}.values(), key=lambda c: c.timestamp_ms)[-ANALYSIS_CANDLE_HISTORY:]
+
+
+def fetch_analysis_history(source: DataSource, now_ms: int | None = None) -> list[Candle]:
+    end_ms = ((int(now_ms or time.time() * 1000) // ANALYSIS_INTERVAL_MS) * ANALYSIS_INTERVAL_MS) - 1
+    start_ms = end_ms - ANALYSIS_CANDLE_HISTORY * ANALYSIS_INTERVAL_MS
+    if source == DataSource.BINANCE:
+        return _fetch_binance_analysis_history(start_ms, end_ms)
+    return _fetch_hyperliquid_analysis_history(start_ms, end_ms)
 
 
 def choose_gold_data_source(binance_symbols: dict[str, bool]) -> DataSource:
@@ -672,7 +766,17 @@ async def analysis_market_data(
     # Four screenshot slots include 4H. At 1m resolution, 5,000 closed bars
     # provide enough history for at least 15 complete 4H candles.
     candles = pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)
-    if len(candles) < 15:
+    if len(candles) < ANALYSIS_MIN_HISTORY:
+        try:
+            historical = await asyncio.to_thread(fetch_analysis_history, request.app.state.data_source)
+            if len(historical) < ANALYSIS_MIN_HISTORY:
+                raise ValueError(f"Only {len(historical)} historical 1m candles were returned")
+            pipeline.candle_builder.load_historical_candles(historical)
+            candles = pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)
+        except Exception as exc:
+            logger.warning("ModFlow screenshot-analysis history backfill unavailable: %s", exc)
+            raise HTTPException(status_code=503, detail="ModFlow has insufficient verified candle history for the selected chart timeframe") from exc
+    if len(candles) < ANALYSIS_MIN_HISTORY:
         raise HTTPException(status_code=503, detail="ModFlow has insufficient closed candle history")
     book = pipeline.orderbook_tracker.latest_snapshot
     book_age_ms = max(0, int(time.time() * 1000) - int(book.timestamp_ms)) if book else None
