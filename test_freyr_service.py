@@ -2,9 +2,18 @@
 import hashlib
 import hmac
 import time
+from datetime import datetime, timezone
 from enum import Enum
 
-from orderflow_system.freyr_service import _json_value, _verify_request
+from orderflow_system.data.models import Signal, SignalType, Side, TradePhase, TradeState
+from orderflow_system.main import _freyr_entry_session_open
+from orderflow_system.signals.aggregator import AggregatedSignal
+from orderflow_system.freyr_service import (
+    FreyrEventStore,
+    _json_value,
+    _restore_trade,
+    _verify_request,
+)
 
 
 def test_modflow_request_signature_accepts_valid_request(monkeypatch):
@@ -34,3 +43,67 @@ def test_json_value_converts_enums():
         BUY = "buy"
 
     assert _json_value({"direction": Direction.BUY}) == {"direction": "buy"}
+
+
+def test_event_store_persists_modflow_events_and_trade_state(tmp_path):
+    store_path = str(tmp_path / "events.sqlite3")
+    store = FreyrEventStore(store_path)
+    signal = Signal(
+        timestamp_ms=1_800_000_000_000,
+        signal_type=SignalType.ABSORPTION,
+        direction=Side.BUY,
+        price_level=4200.0,
+        strength=90.0,
+        details={"source": "test"},
+    )
+    trade = TradeState(
+        instrument="XAUUSDT",
+        direction=Side.BUY,
+        phase=TradePhase.POSITION_OPEN,
+        qualified_level=4198.0,
+        entry_price=4200.0,
+        stop_loss=4190.0,
+        take_profit=4220.0,
+        entry_time_ms=1_800_000_000_000,
+        rr_ratio=2.0,
+        absorption_signals=[signal],
+    )
+    aggregate = AggregatedSignal(
+        timestamp_ms=1_800_000_000_000,
+        symbol="XAUUSDT",
+        direction=Side.BUY,
+        composite_score=85.0,
+        signals=[signal],
+        action="enter",
+        entry_price=4200.0,
+        suggested_sl=4190.0,
+        suggested_tp=4220.0,
+        risk_reward=2.0,
+        notes="test entry",
+    )
+
+    store.append("XAUUSDT", aggregate, trade)
+    store.close()
+
+    reopened = FreyrEventStore(store_path)
+    events = reopened.latest_events()
+    saved_trade = reopened.load_trade("XAUUSDT")
+    reopened.close()
+
+    assert len(events) == 1
+    assert events[0]["entry_price"] == 4200.0
+    assert saved_trade is not None
+    restored = _restore_trade(saved_trade)
+    assert restored.phase is TradePhase.POSITION_OPEN
+    assert restored.entry_price == 4200.0
+    assert restored.absorption_signals[0].signal_type is SignalType.ABSORPTION
+
+
+def test_freyr_entry_session_uses_london_or_new_york_weekdays():
+    london_session = datetime(2026, 1, 5, 9, 0, tzinfo=timezone.utc)
+    closed_session = datetime(2026, 1, 5, 23, 0, tzinfo=timezone.utc)
+    saturday = datetime(2026, 1, 10, 12, 0, tzinfo=timezone.utc)
+
+    assert _freyr_entry_session_open(london_session)
+    assert not _freyr_entry_session_open(closed_session)
+    assert not _freyr_entry_session_open(saturday)
