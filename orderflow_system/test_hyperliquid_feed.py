@@ -478,6 +478,23 @@ def test_hip3_live_trade_callback_preserves_source_identity_and_aggressor_side()
     assert feed.source_record_failures == 0
 
 
+def test_hip3_meta_namespaced_coin_is_not_double_prefixed():
+    async def main():
+        def meta(dex=None):
+            if dex == "xyz":
+                return {"universe": [{"name": "xyz:GOLD", "szDecimals": 4}]}
+            return LISTING
+        feed, ws, _ticks, _books, session = await _run_feed(
+            [], symbols=("XAUUSDT",), meta=meta)
+        await session.stop()
+        return feed, ws
+
+    feed, ws = asyncio.run(main())
+    coins = [json.loads(payload)["subscription"]["coin"] for payload in ws.sent]
+    assert coins == ["xyz:GOLD", "xyz:GOLD"]
+    assert feed._coin_symbols == {"xyz:GOLD": "XAUUSDT"}
+
+
 def test_hip3_meta_failure_fails_closed_without_subscribing_unknown_coin(caplog):
     async def main():
         def meta(dex=None):

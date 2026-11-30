@@ -563,8 +563,12 @@ async def health(request: Request):
     observed_ms = int(latest.timestamp_ms) if latest else 0
     age_ms = max(0, int(time.time() * 1000) - observed_ms) if observed_ms else None
     store: FreyrEventStore = request.app.state.event_store
-    market_data_fresh = bool(pipeline._tick_count > 0 and age_ms is not None and age_ms <= 180_000)
-    ready = bool(engine._running and store.healthy)
+    market_data_fresh = bool(
+        pipeline._tick_count > 0 and age_ms is not None and 0 <= age_ms <= 180_000
+    )
+    # A running Python task is not a healthy market-data service. Render and Freyr
+    # must see the same fail-closed readiness condition as /v1/signals.
+    ready = bool(engine._running and store.healthy and market_data_fresh)
     payload = {
         "ok": ready,
         "event_store_healthy": store.healthy,

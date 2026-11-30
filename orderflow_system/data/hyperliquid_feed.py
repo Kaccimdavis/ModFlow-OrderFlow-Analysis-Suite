@@ -350,7 +350,9 @@ class HyperliquidFeed:
                 if not isinstance(entry, dict) or not entry.get("name"):
                     continue
                 name = str(entry["name"])
-                key = f"{namespace}:{name}" if namespace else name
+                # HIP-3 meta responses may already namespace the coin name (e.g.
+                # "xyz:GOLD"). Do not prefix it a second time.
+                key = name if not namespace or name.startswith(f"{namespace}:") else f"{namespace}:{name}"
                 if entry.get("isDelisted"):
                     delisted.add(key)
                     continue
