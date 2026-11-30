@@ -231,7 +231,7 @@ def test_analysis_market_data_response_is_bound_to_its_endpoint(monkeypatch):
     path = "/v1/analysis/market-data"
     response = _signed_json_response({"ok": True, "candles": []}, timestamp, nonce, path=path)
     body_hash = hashlib.sha256(response.body).hexdigest()
-    canonical = f"{timestamp}\\n{nonce}\\nGET\\n{path}\\n{body_hash}\\n".encode()
+    canonical = f"{timestamp}\n{nonce}\nGET\n{path}\n{body_hash}\n".encode()
     expected = hmac.new(secret.encode(), canonical, hashlib.sha256).hexdigest()
 
     assert hmac.compare_digest(response.headers["x-modflow-signature"], expected)
