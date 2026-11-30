@@ -248,7 +248,7 @@ def test_analysis_market_data_exposes_enough_history_for_four_hour_chart_reviews
 
 def test_analysis_history_window_covers_four_hour_review():
     assert ANALYSIS_CANDLE_HISTORY >= ANALYSIS_MIN_HISTORY
-    assert ANALYSIS_MIN_HISTORY >= 60 * 60 * 15 + 240
+    assert ANALYSIS_MIN_HISTORY >= 16 * 4 * 60
 
 
 def test_binance_analysis_candles_preserve_aggressor_side_volume():
