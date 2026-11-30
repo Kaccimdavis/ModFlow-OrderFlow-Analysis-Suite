@@ -272,7 +272,7 @@ class FreyrEventStore:
         with self._lock:
             rows = self._db.execute(
                 "SELECT event_id FROM freyr_events WHERE dispatched_at_ms IS NULL "
-                "ORDER BY timestamp_ms ASC LIMIT ?",
+                "ORDER BY timestamp_ms ASC, event_id ASC LIMIT ?",
                 (max(1, min(limit, 1000)),),
             ).fetchall()
         return [str(row[0]) for row in rows]
