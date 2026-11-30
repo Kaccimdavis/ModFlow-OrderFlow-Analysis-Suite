@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from enum import Enum
 
 from orderflow_system.data.models import Signal, SignalType, Side, TradePhase, TradeState
-from orderflow_system.main import _freyr_entry_session_open
+from orderflow_system.main import _freyr_entry_session_open, trade_exit_reason
 from orderflow_system.signals.aggregator import AggregatedSignal
 from orderflow_system.freyr_service import (
     FreyrEventStore,
@@ -150,3 +150,11 @@ def test_milestone_outbox_is_atomic_and_idempotent(tmp_path):
     assert store.last_milestone(1_800_000_000_000) == 20
     assert len(store.latest_events()) == 1
     store.close()
+
+
+def test_modflow_closes_buy_and_sell_positions_at_their_protective_levels():
+    assert trade_exit_reason(Side.BUY, 4190.0, 4190.0, 4220.0) == "STOP_LOSS_HIT"
+    assert trade_exit_reason(Side.BUY, 4220.0, 4190.0, 4220.0) == "TAKE_PROFIT_HIT"
+    assert trade_exit_reason(Side.SELL, 4220.0, 4220.0, 4180.0) == "STOP_LOSS_HIT"
+    assert trade_exit_reason(Side.SELL, 4180.0, 4220.0, 4180.0) == "TAKE_PROFIT_HIT"
+    assert trade_exit_reason(Side.BUY, 4200.0, 0.0, 4220.0) is None
