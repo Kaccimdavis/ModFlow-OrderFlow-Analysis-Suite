@@ -684,7 +684,7 @@ async def analysis_market_data(
         "source": request.app.state.market_source,
         "observed_at": observed_ms,
         "data_age_ms": age_ms,
-        "candles": [_json_value(candle) for candle in candles],
+        "candles": [{\n            "timestamp_ms": int(candle.timestamp_ms), "open": float(candle.open), "high": float(candle.high),\n            "low": float(candle.low), "close": float(candle.close), "volume": float(candle.volume),\n            "buy_volume": float(candle.buy_volume), "sell_volume": float(candle.sell_volume),\n        } for candle in candles],
         "orderbook": _json_value(live_book) if live_book is not None else None,
         "orderbook_age_ms": book_age_ms if live_book is not None else None,
         "generated_at": int(time.time() * 1000),
