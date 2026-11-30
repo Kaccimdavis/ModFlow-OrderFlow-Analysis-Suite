@@ -11,6 +11,7 @@ Freyr's Next.js application is the user interface and notification inbox. This s
 - Feed selection: checks Binance `XAUUSDT` at startup and switches to Hyperliquid `xyz:GOLD` after 60 seconds of sustained Binance feed staleness
 - Publication floor: 70%, enforced inside ModFlow
 - State and event outbox: SQLite files under `/data`
+- Notifications: ModFlow pushes outbox events to Freyr immediately; Vercel's daily cron is only a reconciliation fallback
 - Persistent Gold milestones: first +20 pips, then every additional +20 pips, with catch-up after reconnect/restart
 - One replica only while using the local persistent SQLite volume
 
@@ -21,9 +22,10 @@ The repository's `render.yaml` defines the public API service, health check, per
 1. Connect the ModFlow repository to Render.
 2. Create a Blueprint from `render.yaml` and deploy the `freyr-modflow-sole-engine` branch for integration testing.
 3. Wait for `/health` to return HTTP 200 and report `event_store_healthy: true`. Confirm `market_data_fresh: true` before enabling Freyr publication. The `/v1/signals` endpoint returns 503 when live market data is stale.
-4. Copy the generated `FREYR_MODFLOW_SHARED_SECRET` from Render's environment settings into Freyr's Vercel environment as `MODFLOW_SHARED_SECRET`.
-5. Set `MODFLOW_BASE_URL` in Freyr's Vercel environment to the Render service's HTTPS origin, without a trailing slash.
-6. Redeploy Freyr after both variables are configured.
+4. In Render, set `FREYR_CRON_SECRET` to the exact value of Freyr's existing Vercel `CRON_SECRET`. `FREYR_WEBHOOK_URL` is prefilled by the Blueprint. This lets ModFlow trigger Freyr immediately without depending on frequent Vercel cron schedules.
+5. Copy the generated `FREYR_MODFLOW_SHARED_SECRET` from Render's environment settings into Freyr's Vercel environment as `MODFLOW_SHARED_SECRET`.
+6. Set `MODFLOW_BASE_URL` in Freyr's Vercel environment to the Render service's HTTPS origin, without a trailing slash.
+7. Redeploy Freyr after both variables are configured.
 
 Never put the shared secret in source control, logs, a client-side variable, or chat.
 
@@ -35,6 +37,8 @@ Render provisions these values through the Blueprint:
 - `MODFLOW_DB_PATH=/data/modflow.db`
 - `MODFLOW_EVENT_DB_PATH=/data/modflow-events.sqlite3`
 - `FREYR_MODFLOW_SESSIONS_ONLY=1`
+- `FREYR_WEBHOOK_URL=https://freyyy.vercel.app/api/cron/signals`
+- `FREYR_CRON_SECRET`: manually synced with Vercel's existing `CRON_SECRET`
 
 The container receives its listening port through `PORT`.
 
@@ -45,7 +49,7 @@ The container receives its listening port through `PORT`.
 - The ModFlow event outbox is durable and deduplicated; the active trade state is restored on service restart.
 - ModFlow emits durable +20-pip Gold milestone events, catches up skipped levels after feed recovery, and deduplicates each milestone transactionally.
 - Stale market data, unavailable engine state, invalid signatures, or an unhealthy event store return an error. Freyr must not fall back to its retired local analysis.
-- Freyr's cron worker fans ModFlow entry events out to user workspaces and syncs ModFlow lifecycle events into the UI and notification inbox.
+- ModFlow's durable dispatcher triggers Freyr's authenticated signal route when new events arrive; Freyr fans entries out to user workspaces and syncs lifecycle events into the UI and notification inbox. Failed deliveries retry with backoff.
 - Keep the service at one replica while its state is stored on a local disk. Use a shared transactional datastore before considering multiple replicas.
 
 ## Before production
