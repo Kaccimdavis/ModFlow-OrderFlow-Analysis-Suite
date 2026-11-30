@@ -64,6 +64,7 @@ class FreyrEventStore:
     def __init__(self, path: str):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self._lock = threading.Lock()
+        self.healthy = True
         self._db = sqlite3.connect(path, check_same_thread=False, timeout=10)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=FULL")
@@ -99,7 +100,12 @@ class FreyrEventStore:
             self._db.commit()
 
     async def append_async(self, symbol: str, aggregate: Any, trade: Any) -> None:
-        await asyncio.to_thread(self.append, symbol, aggregate, trade)
+        try:
+            await asyncio.to_thread(self.append, symbol, aggregate, trade)
+            self.healthy = True
+        except Exception:
+            self.healthy = False
+            raise
 
     def latest_events(self, limit: int = MAX_SIGNAL_ROWS) -> list[dict[str, Any]]:
         with self._lock:
@@ -209,9 +215,11 @@ async def health(request: Request):
     latest = engine._last_candles.get("XAUUSDT")
     observed_ms = int(latest.timestamp_ms) if latest else 0
     age_ms = max(0, int(time.time() * 1000) - observed_ms) if observed_ms else None
-    live = bool(engine._running and pipeline._tick_count > 0 and age_ms is not None and age_ms <= 180_000)
+    store: FreyrEventStore = request.app.state.event_store
+    live = bool(engine._running and pipeline._tick_count > 0 and age_ms is not None and age_ms <= 180_000 and store.healthy)
     payload = {
         "ok": live,
+        "event_store_healthy": store.healthy,
         "engine": "running" if engine._running else "starting",
         "symbol": "XAUUSD",
         "source": "Hyperliquid xyz:GOLD",
@@ -243,6 +251,8 @@ async def signals(
         raise HTTPException(status_code=503, detail="Gold market data is unavailable or stale; publication is blocked")
 
     store: FreyrEventStore = request.app.state.event_store
+    if not store.healthy:
+        raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy; publication is blocked")
     rows = store.latest_events(MAX_SIGNAL_ROWS)
     active_trade = engine.aggregator.get_active_trade("XAUUSDT")
     return {
