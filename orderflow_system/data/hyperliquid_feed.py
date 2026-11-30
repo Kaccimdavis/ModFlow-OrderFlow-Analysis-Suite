@@ -630,16 +630,26 @@ class HyperliquidFeed:
         wanted = {str(s).upper(): False for s in symbols}
         if not wanted:
             return {}
-        try:
-            payload = json.dumps({"type": "meta"}).encode("utf-8")
-            req = urllib.request.Request(
-                rest_url, data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "OrderFlow-Analysis-Pro"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                meta = json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:                   # noqa: BLE001 — reported as "unknown"
-            logger.warning("Hyperliquid symbol validation failed: %s", exc)
-            return wanted
+        universe: dict[str, int] = {}
+        delisted: set[str] = set()
+        for dex in ("", *HIP3_DEXES):
+            try:
+                body: dict[str, Any] = {"type": "meta"}
+                if dex:
+                    body["dex"] = dex
+                payload = json.dumps(body).encode("utf-8")
+                req = urllib.request.Request(
+                    rest_url, data=payload,
+                    headers={"Content-Type": "application/json", "User-Agent": "OrderFlow-Analysis-Pro"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    meta = json.loads(resp.read().decode("utf-8"))
+                HyperliquidFeed._merge_universe(meta, dex, universe, delisted)
+            except Exception as exc:               # noqa: BLE001 — unavailable venue is reported as unsupported
+                logger.warning("Hyperliquid symbol validation failed for %s: %s", dex or "core", exc)
+        for symbol in wanted:
+            coin = HyperliquidFeed.to_venue_symbol(symbol, universe=universe)
+            wanted[symbol] = coin in universe and coin not in delisted
+        return wanted
         listed = {str(entry["name"]): entry for entry in (meta.get("universe") or []) or []
                   if isinstance(entry, dict) and entry.get("name")}
         for symbol in wanted:
