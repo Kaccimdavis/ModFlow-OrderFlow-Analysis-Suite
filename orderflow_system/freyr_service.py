@@ -610,10 +610,11 @@ async def signals(
         "ok": True,
         "engine": "modflow",
         "symbol": "XAUUSD",
-        "source": "Hyperliquid xyz:GOLD",
+        "source": request.app.state.market_source,
         "observed_at": observed_ms,
         "data_age_ms": age_ms,
         "signals": [_json_value(row) for row in rows],
+        "pending_events": [_json_value(row) for row in store.pending_events()],
         "active_trade": _json_value(active_trade) if active_trade is not None else None,
         "generated_at": int(time.time() * 1000),
     }, x_freyr_timestamp, x_freyr_nonce)
