@@ -92,6 +92,7 @@ def test_event_store_persists_modflow_events_and_trade_state(tmp_path):
 
     assert len(events) == 1
     assert events[0]["entry_price"] == 4200.0
+    assert events[0]["active_trade"]["entry_price"] == 4200.0
     assert saved_trade is not None
     restored = _restore_trade(saved_trade)
     assert restored.phase is TradePhase.POSITION_OPEN
