@@ -102,3 +102,13 @@ def test_invalid_entry_and_risk_metadata_never_close_a_trade():
     trade.rr_ratio = float("nan")
     assert engine.check_price_exit("XAUUSDT", 120.0) is None
     assert trade.phase is TradePhase.POSITION_OPEN
+
+
+def test_malformed_trade_levels_fail_closed_without_raising():
+    engine, trade = _engine_with_trade(Side.BUY)
+    trade.stop_loss = None
+    assert engine.check_price_exit("XAUUSDT", 120.0) is None
+    trade.stop_loss = 95.0
+    trade.direction = "unknown"
+    assert engine.check_price_exit("XAUUSDT", 120.0) is None
+    assert trade.phase is TradePhase.POSITION_OPEN
