@@ -193,3 +193,31 @@ def test_binance_gold_is_primary_and_hyperliquid_is_fallback():
     assert choose_gold_data_source({"XAUUSDT": True}) is DataSource.BINANCE
     assert choose_gold_data_source({"XAUUSDT": False}) is DataSource.HYPERLIQUID
     assert choose_gold_data_source({}) is DataSource.HYPERLIQUID
+
+
+def test_freyr_webhook_outbox_retries_until_events_are_marked_dispatched(tmp_path):
+    store = FreyrEventStore(str(tmp_path / "webhook-outbox.sqlite3"))
+    event = {
+        "timestamp_ms": 1_800_000_000_000,
+        "direction": "buy",
+        "composite_score": 80.0,
+        "action": "enter",
+        "entry_price": 4200.0,
+        "suggested_sl": 4190.0,
+        "suggested_tp": 4220.0,
+        "risk_reward": 2.0,
+        "notes": "ModFlow entry",
+        "signals": [],
+    }
+
+    store.append("XAUUSDT", event, None)
+    pending_ids = store.pending_dispatches(1000)
+    pending_events = store.pending_events(1000)
+    assert len(pending_ids) == 1
+    assert pending_events[0]["event_id"] == pending_ids[0]
+    assert pending_events[0]["action"] == "enter"
+
+    store.mark_dispatched(pending_ids)
+    assert store.pending_dispatches(1000) == []
+    assert store.pending_events(1000) == []
+    store.close()
