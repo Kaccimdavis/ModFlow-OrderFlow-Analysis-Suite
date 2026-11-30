@@ -236,3 +236,10 @@ def test_analysis_market_data_response_is_bound_to_its_endpoint(monkeypatch):
 
     assert hmac.compare_digest(response.headers["x-modflow-signature"], expected)
     assert response.headers["x-modflow-content-sha256"] == body_hash
+
+
+def test_analysis_market_data_exposes_enough_history_for_four_hour_chart_reviews():
+    source = Path(__file__).parent / "orderflow_system" / "freyr_service.py"
+    code = source.read_text(encoding="utf-8")
+    assert "pipeline.candle_builder.get_recent_candles(5000)" in code
+    assert '"timeframe": "1m"' in code
