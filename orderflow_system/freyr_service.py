@@ -396,7 +396,7 @@ async def signals(
         "ok": True,
         "engine": "modflow",
         "symbol": "XAUUSD",
-        "source": "Hyperliquid xyz:GOLD",
+        "source": request.app.state.market_source,
         "observed_at": observed_ms,
         "data_age_ms": age_ms,
         "signals": [_json_value(row) for row in rows],
