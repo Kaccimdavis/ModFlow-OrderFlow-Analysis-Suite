@@ -761,6 +761,21 @@ class OrderflowSystem:
 
         await pipeline.process_tick(tick)
 
+        # ModFlow owns price-triggered exits. Check every live print so Freyr never
+        # reconstructs stop-loss / take-profit outcomes from a separate quote scanner.
+        exit_event = self.aggregator.check_price_exit(symbol, tick.price, tick.timestamp_ms)
+        if exit_event is not None:
+            trade = self.aggregator.get_active_trade(symbol)
+            persist_aggregate = getattr(self, "_on_aggregated_signal", None)
+            if persist_aggregate is not None:
+                try:
+                    await persist_aggregate(symbol, exit_event, trade)
+                except Exception:
+                    logger.exception("ModFlow trade-exit persistence failed for %s", symbol)
+            await self.ws_manager.broadcast_signal(symbol, exit_event)
+            if trade is not None:
+                await self.ws_manager.broadcast_trade_state(symbol, trade)
+
         # Broadcast to dashboard (throttled by ws_manager)
         await self.ws_manager.broadcast_tick(
             symbol, tick.price, tick.size, tick.side.value
