@@ -15,6 +15,7 @@ Signal weighting:
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Optional
@@ -48,6 +49,7 @@ class AggregatedSignal:
     suggested_sl: float = 0.0
     suggested_tp: float = 0.0
     risk_reward: float = 0.0
+    observed_price: float = 0.0
     notes: str = ""
     #: The instrument this aggregate was raised for. `symbol` is the name on the wire (the UI
     #: reads it, the demo rows and the WebSocket envelope use it) and GET /api/signals/<symbol>
@@ -532,6 +534,70 @@ class SignalAggregator:
             bias.qualified_levels,
             key=lambda lv: abs(lv.price - price),
         )
+
+    def check_price_exit(
+        self, instrument: str, current_price: float, now_ms: Optional[int] = None
+    ) -> Optional[AggregatedSignal]:
+        """Close an open trade on its ModFlow-managed target or current stop, tick by tick.
+
+        The engine owns this check so Freyr never has to infer stop/target outcomes from quotes.
+        Initial-stop exits are distinguished from break-even/trailing-stop exits.
+        """
+        try:
+            price = float(current_price)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(price) or price <= 0:
+            return None
+
+        trade = self._active_trades.get(instrument)
+        if trade is None or trade.phase not in (
+            TradePhase.POSITION_OPEN, TradePhase.BREAK_EVEN, TradePhase.TRAILING
+        ):
+            return None
+
+        if trade.direction == Side.BUY:
+            stop_hit = price <= trade.stop_loss
+            target_hit = price >= trade.take_profit
+        else:
+            stop_hit = price >= trade.stop_loss
+            target_hit = price <= trade.take_profit
+
+        if not stop_hit and not target_hit:
+            return None
+
+        previous_phase = trade.phase
+        if stop_hit:
+            action = "sl_hit" if previous_phase == TradePhase.POSITION_OPEN else "managed_stop_hit"
+            reason = (
+                "Initial stop-loss reached."
+                if action == "sl_hit"
+                else ("Break-even stop reached." if previous_phase == TradePhase.BREAK_EVEN
+                      else "Trailing stop reached.")
+            )
+        else:
+            action = "tp_hit"
+            reason = "Take-profit target reached."
+
+        trade.close_trade(price, reason)
+        timestamp = int(now_ms if now_ms is not None else time.time() * 1000)
+        event = AggregatedSignal(
+            timestamp_ms=timestamp,
+            symbol=instrument,
+            direction=trade.direction,
+            composite_score=0.0,
+            action=action,
+            entry_price=float(trade.entry_price),
+            suggested_sl=float(trade.stop_loss),
+            suggested_tp=float(trade.take_profit),
+            risk_reward=float(trade.rr_ratio),
+            observed_price=price,
+            notes=f"{reason} Exit price: {price:.2f}. ModFlow closed the trade.",
+        )
+        self._last_signal_time[instrument] = timestamp
+        remember_signal(self._signal_history, event)
+        logger.info("[%s] %s at %.2f", instrument, action.upper(), price)
+        return event
 
     def get_active_trade(self, instrument: str) -> Optional[TradeState]:
         return self._active_trades.get(instrument)
