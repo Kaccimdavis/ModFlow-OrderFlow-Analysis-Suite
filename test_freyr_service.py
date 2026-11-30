@@ -166,6 +166,9 @@ def test_nonce_claim_rejects_replay_and_expires_old_nonces(tmp_path):
     assert store.claim_nonce(nonce, now_seconds=1_000)
     assert not store.claim_nonce(nonce, now_seconds=1_001)
     assert store.claim_nonce(nonce, now_seconds=1_121)
+    store.healthy = False
+    assert store.claim_nonce(str(uuid.uuid4()), now_seconds=1_122)
+    assert store.healthy is False
     store.close()
 
 
