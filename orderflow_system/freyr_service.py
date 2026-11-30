@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import hmac
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -28,6 +29,8 @@ from orderflow_system.main import OrderflowSystem
 
 SIGNATURE_WINDOW_SECONDS = 60
 MAX_SIGNAL_ROWS = 100
+
+logger = logging.getLogger(__name__)
 
 
 def _json_value(value: Any) -> Any:
