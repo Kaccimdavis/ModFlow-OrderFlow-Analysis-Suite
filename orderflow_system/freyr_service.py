@@ -280,14 +280,22 @@ class FreyrEventStore:
     def mark_dispatched(self, event_ids: list[str]) -> None:
         if not event_ids:
             return
-        placeholders = ",".join("?" for _ in event_ids)
         with self._lock:
-            self._db.execute(
-                f"UPDATE freyr_events SET dispatched_at_ms = ? WHERE event_id IN ({placeholders})",
-                (int(time.time() * 1000), *event_ids),
-            )
-            self._db.commit()
-            self.healthy = True
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                for start in range(0, len(event_ids), 500):
+                    batch = event_ids[start:start + 500]
+                    placeholders = ",".join("?" for _ in batch)
+                    self._db.execute(
+                        f"UPDATE freyr_events SET dispatched_at_ms = ? WHERE event_id IN ({placeholders})",
+                        (int(time.time() * 1000), *batch),
+                    )
+                self._db.commit()
+                self.healthy = True
+            except Exception:
+                self._db.rollback()
+                self.healthy = False
+                raise
 
     def close(self) -> None:
         with self._lock:
