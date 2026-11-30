@@ -568,16 +568,16 @@ class SignalAggregator:
 
         previous_phase = trade.phase
         if stop_hit:
-            action = "sl_hit" if previous_phase == TradePhase.POSITION_OPEN else "managed_stop_hit"
+            action = "exit"
             reason = (
-                "Initial stop-loss reached."
-                if action == "sl_hit"
-                else ("Break-even stop reached." if previous_phase == TradePhase.BREAK_EVEN
-                      else "Trailing stop reached.")
+                "STOP_LOSS_HIT: Initial stop-loss reached."
+                if previous_phase == TradePhase.POSITION_OPEN
+                else ("MANAGED_STOP_HIT: Break-even stop reached." if previous_phase == TradePhase.BREAK_EVEN
+                      else "MANAGED_STOP_HIT: Trailing stop reached.")
             )
         else:
-            action = "tp_hit"
-            reason = "Take-profit target reached."
+            action = "exit"
+            reason = "TAKE_PROFIT_HIT: Take-profit target reached."
 
         trade.close_trade(price, reason)
         timestamp = int(now_ms if now_ms is not None else time.time() * 1000)
