@@ -15,6 +15,7 @@ from orderflow_system.freyr_service import (
     _milestone_pips,
     _restore_trade,
     _verify_request,
+    _signed_json_response,
 )
 
 
@@ -164,3 +165,20 @@ def test_nonce_claim_rejects_replay_and_expires_old_nonces(tmp_path):
     assert not store.claim_nonce(nonce, now_seconds=1_001)
     assert store.claim_nonce(nonce, now_seconds=1_121)
     store.close()
+
+
+def test_modflow_response_binds_body_hash_to_request_nonce(monkeypatch):
+    secret = "test-shared-secret-that-is-at-least-32-bytes"
+    monkeypatch.setenv("FREYR_MODFLOW_SHARED_SECRET", secret)
+    timestamp = str(int(time.time()))
+    nonce = str(uuid.uuid4())
+    response = _signed_json_response({"ok": True, "signals": []}, timestamp, nonce)
+    body = response.body
+    content_hash = hashlib.sha256(body).hexdigest()
+    canonical = f"{timestamp}\n{nonce}\nGET\n/v1/signals\n{content_hash}\n".encode()
+    expected = hmac.new(secret.encode(), canonical, hashlib.sha256).hexdigest()
+
+    assert response.headers["x-modflow-timestamp"] == timestamp
+    assert response.headers["x-modflow-nonce"] == nonce
+    assert response.headers["x-modflow-content-sha256"] == content_hash
+    assert hmac.compare_digest(response.headers["x-modflow-signature"], expected)
