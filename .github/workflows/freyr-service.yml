@@ -10,6 +10,10 @@ on:
       - "orderflow_system/signals/aggregator.py"
       - "orderflow_system/test_trade_price_exits.py"
       - "test_freyr_service.py"
+      - "Dockerfile.freyr"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "render.yaml"
       - ".github/workflows/freyr-service.yml"
 
 permissions:
