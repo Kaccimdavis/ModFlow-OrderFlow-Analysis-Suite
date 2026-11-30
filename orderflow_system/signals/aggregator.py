@@ -49,12 +49,12 @@ class AggregatedSignal:
     suggested_sl: float = 0.0
     suggested_tp: float = 0.0
     risk_reward: float = 0.0
-    observed_price: float = 0.0
     notes: str = ""
     #: The instrument this aggregate was raised for. `symbol` is the name on the wire (the UI
     #: reads it, the demo rows and the WebSocket envelope use it) and GET /api/signals/<symbol>
     #: filters on it — without the field every instrument was served one merged history.
     symbol: str = ""
+    observed_price: float = 0.0
 
 
 class SignalAggregator:
