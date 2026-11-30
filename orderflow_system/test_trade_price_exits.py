@@ -85,3 +85,10 @@ def test_invalid_prices_never_close_a_trade():
     assert engine.check_price_exit("XAUUSDT", float("nan")) is None
     assert engine.check_price_exit("XAUUSDT", 0.0) is None
     assert trade.phase is TradePhase.POSITION_OPEN
+
+
+def test_invalid_stop_or_target_levels_never_close_a_trade():
+    engine, trade = _engine_with_trade(Side.BUY)
+    trade.stop_loss = 0.0
+    assert engine.check_price_exit("XAUUSDT", 120.0) is None
+    assert trade.phase is TradePhase.POSITION_OPEN
