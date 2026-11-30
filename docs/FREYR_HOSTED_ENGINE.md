@@ -42,6 +42,7 @@ The container receives its listening port through `PORT`.
 - Freyr signs every `GET /v1/signals` request with HMAC-SHA256 and a 60-second timestamp window.
 - The API is read-only. Freyr cannot submit candidates, change strategies, or alter trade levels.
 - The ModFlow event outbox is durable and deduplicated; the active trade state is restored on service restart.
+- ModFlow evaluates every live tick against its current managed stop and target, closes at the first protective level crossed, and reports TP/SL outcomes back to Freyr.
 - ModFlow emits durable +20-pip Gold milestone events, catches up skipped levels after feed recovery, and deduplicates each milestone transactionally.
 - Stale market data, unavailable engine state, invalid signatures, or an unhealthy event store return an error. Freyr must not fall back to its retired local analysis.
 - Freyr's cron worker fans ModFlow entry events out to user workspaces and syncs ModFlow lifecycle events into the UI and notification inbox.
