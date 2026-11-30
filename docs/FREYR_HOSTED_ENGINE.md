@@ -1,0 +1,52 @@
+# Freyr hosted ModFlow engine
+
+Freyr's Next.js application is the user interface and notification inbox. This service runs the existing Python ModFlow engine and is the only source of trading decisions.
+
+## Runtime
+
+- Container: `Dockerfile.freyr`
+- API: `orderflow_system.freyr_service:app`
+- Instrument: `XAUUSDT`, sourced from Hyperliquid `xyz:GOLD`
+- Entry sessions: London and New York weekdays; timezone/DST handled by IANA zones
+- Publication floor: 70%, enforced inside ModFlow
+- State and event outbox: SQLite files under `/data`
+- Persistent Gold milestones: first +20 pips, then every additional +20 pips, with catch-up after reconnect/restart
+- One replica only while using the local persistent SQLite volume
+
+## Render deployment
+
+The repository's `render.yaml` defines the public API service, health check, persistent disk, and generated shared secret.
+
+1. Connect the ModFlow repository to Render.
+2. Create a Blueprint from `render.yaml` and deploy the `freyr-cloud-engine` branch for integration testing.
+3. Wait for `/health` to return HTTP 200 and report `event_store_healthy: true`. Confirm `market_data_fresh: true` before enabling Freyr publication. The `/v1/signals` endpoint returns 503 when live market data is stale.
+4. Copy the generated `FREYR_MODFLOW_SHARED_SECRET` from Render's environment settings into Freyr's Vercel environment as `MODFLOW_SHARED_SECRET`.
+5. Set `MODFLOW_BASE_URL` in Freyr's Vercel environment to the Render service's HTTPS origin, without a trailing slash.
+6. Redeploy Freyr after both variables are configured.
+
+Never put the shared secret in source control, logs, a client-side variable, or chat.
+
+## Runtime environment
+
+Render provisions these values through the Blueprint:
+
+- `FREYR_MODFLOW_SHARED_SECRET`: generated secret, minimum 32 characters
+- `MODFLOW_DB_PATH=/data/modflow.db`
+- `MODFLOW_EVENT_DB_PATH=/data/modflow-events.sqlite3`
+- `FREYR_MODFLOW_SESSIONS_ONLY=1`
+
+The container receives its listening port through `PORT`.
+
+## Safety contract
+
+- Freyr signs every `GET /v1/signals` request with HMAC-SHA256 and a 60-second timestamp window.
+- The API is read-only. Freyr cannot submit candidates, change strategies, or alter trade levels.
+- The ModFlow event outbox is durable and deduplicated; the active trade state is restored on service restart.
+- ModFlow emits durable +20-pip Gold milestone events, catches up skipped levels after feed recovery, and deduplicates each milestone transactionally.
+- Stale market data, unavailable engine state, invalid signatures, or an unhealthy event store return an error. Freyr must not fall back to its retired local analysis.
+- Freyr's cron worker fans ModFlow entry events out to user workspaces and syncs ModFlow lifecycle events into the UI and notification inbox.
+- Keep the service at one replica while its state is stored on a local disk. Use a shared transactional datastore before considering multiple replicas.
+
+## Before production
+
+Verify the live `xyz:GOLD` feed, entry generation, lifecycle recovery after restart, HMAC interoperability, duplicate suppression, push delivery, and fail-closed behavior. Run historical and forward tests before merging the integration branch.
