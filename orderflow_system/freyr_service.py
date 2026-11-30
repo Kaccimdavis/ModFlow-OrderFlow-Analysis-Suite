@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI):
     # A hosted worker must never start the desktop dashboard or bind its local-only API.
     runtime_settings.DASHBOARD.enabled = False
     runtime_settings.DB_PATH = os.environ.get("MODFLOW_DB_PATH", "/data/modflow.db")
+    os.environ.setdefault("FREYR_MODFLOW_SESSIONS_ONLY", "1")
     engine = OrderflowSystem(
         instruments=[get_gold_config()],
         data_source=DataSource.HYPERLIQUID,
