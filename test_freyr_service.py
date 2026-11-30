@@ -11,6 +11,7 @@ from orderflow_system.signals.aggregator import AggregatedSignal
 from orderflow_system.freyr_service import (
     FreyrEventStore,
     _json_value,
+    _milestone_pips,
     _restore_trade,
     _verify_request,
 )
@@ -108,3 +109,13 @@ def test_freyr_entry_session_uses_london_or_new_york_weekdays():
     assert _freyr_entry_session_open(london_session)
     assert not _freyr_entry_session_open(closed_session)
     assert not _freyr_entry_session_open(saturday)
+
+
+def test_gold_milestones_are_directional_and_catch_up_in_twenty_pip_steps():
+    assert _milestone_pips(4202.0, 4200.0, "buy") == 20
+    assert _milestone_pips(4198.0, 4200.0, "sell") == 20
+    assert _milestone_pips(4201.9, 4200.0, "buy") == 0
+    assert _milestone_pips(4199.0, 4200.0, "buy") == 0
+    reached = _milestone_pips(4206.0, 4200.0, "buy")
+    assert reached == 60
+    assert list(range(20 + 20, reached + 1, 20)) == [40, 60]
