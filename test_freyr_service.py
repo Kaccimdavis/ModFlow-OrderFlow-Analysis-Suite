@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import time
+import uuid
 from datetime import datetime, timezone
 from enum import Enum
 
@@ -21,22 +22,26 @@ def test_modflow_request_signature_accepts_valid_request(monkeypatch):
     secret = "test-shared-secret-that-is-at-least-32-bytes"
     monkeypatch.setenv("FREYR_MODFLOW_SHARED_SECRET", secret)
     timestamp = str(int(time.time()))
-    canonical = f"{timestamp}\nGET\n/v1/signals\n".encode()
+    nonce = str(uuid.uuid4())
+    canonical = f"{timestamp}\n{nonce}\nGET\n/v1/signals\n".encode()
     signature = hmac.new(secret.encode(), canonical, hashlib.sha256).hexdigest()
 
-    assert _verify_request("GET", "/v1/signals", timestamp, signature)
+    assert _verify_request("GET", "/v1/signals", timestamp, nonce, signature)
+    assert not _verify_request("GET", "/v1/signals", timestamp, "not-a-uuid", signature)
 
 
 def test_modflow_request_signature_rejects_expired_request(monkeypatch):
     monkeypatch.setenv("FREYR_MODFLOW_SHARED_SECRET", "test-shared-secret-that-is-at-least-32-bytes")
     timestamp = str(int(time.time()) - 120)
-    assert not _verify_request("GET", "/v1/signals", timestamp, "0" * 64)
+    nonce = str(uuid.uuid4())
+    assert not _verify_request("GET", "/v1/signals", timestamp, nonce, "0" * 64)
 
 
 def test_modflow_request_signature_rejects_wrong_signature(monkeypatch):
     monkeypatch.setenv("FREYR_MODFLOW_SHARED_SECRET", "test-shared-secret-that-is-at-least-32-bytes")
     timestamp = str(int(time.time()))
-    assert not _verify_request("GET", "/v1/signals", timestamp, "0" * 64)
+    nonce = str(uuid.uuid4())
+    assert not _verify_request("GET", "/v1/signals", timestamp, nonce, "0" * 64)
 
 
 def test_json_value_converts_enums():
@@ -149,4 +154,13 @@ def test_milestone_outbox_is_atomic_and_idempotent(tmp_path):
     assert not store.append_milestone(1_800_000_000_000, 20, "XAUUSDT", event, trade)
     assert store.last_milestone(1_800_000_000_000) == 20
     assert len(store.latest_events()) == 1
+    store.close()
+
+
+def test_nonce_claim_rejects_replay_and_expires_old_nonces(tmp_path):
+    store = FreyrEventStore(str(tmp_path / "nonces.sqlite3"))
+    nonce = str(uuid.uuid4())
+    assert store.claim_nonce(nonce, now_seconds=1_000)
+    assert not store.claim_nonce(nonce, now_seconds=1_001)
+    assert store.claim_nonce(nonce, now_seconds=1_121)
     store.close()
