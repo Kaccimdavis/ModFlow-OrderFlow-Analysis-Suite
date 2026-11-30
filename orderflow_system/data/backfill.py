@@ -29,6 +29,7 @@ import csv
 import datetime as dt
 import io
 import logging
+import math
 import time
 import urllib.request
 import zipfile
@@ -138,7 +139,7 @@ def download_day(symbol: str, day: dt.date, cache_dir: Path, *, market: str = "f
 # ── the parse ────────────────────────────────────────────────────────────────
 
 def read_agg_trades(zip_path: Path, *, since_ms: Optional[int] = None, until_ms: Optional[int] = None,
-                    market: str = "futures/um") -> Iterator[Tick]:
+                    market: str = "futures/um", strict: bool = False) -> Iterator[Tick]:
     """Stream the archive's trades as Ticks, filtered to [since_ms, until_ms).
 
     Mirrors the live feed's conventions exactly (the archive's `is_buyer_maker` is the same flag the
@@ -153,29 +154,46 @@ def read_agg_trades(zip_path: Path, *, since_ms: Optional[int] = None, until_ms:
             text = io.TextIOWrapper(raw, encoding="utf-8", newline="")
             reader = csv.reader(text)
             for row in reader:
-                if not row or len(row) < 7:
+                if not row or all(not str(value).strip() for value in row):
+                    continue
+                if len(row) < 7:
+                    if strict:
+                        raise ValueError(f"malformed aggTrade row: expected 7 columns, got {len(row)}")
+                    continue
+                if str(row[0]).strip().lower() == "agg_trade_id":
                     continue
                 try:
-                    trade_id = int(row[0])          # a real archive row always numbers its trades
+                    trade_id = int(row[0])
                     price = float(row[1])
                     size = float(row[2])
                     ts = normalise_timestamp_ms(row[5])
-                except (TypeError, ValueError):
-                    continue                       # the header row, or a malformed line
-                if ts < MIN_PLAUSIBLE_MS:
-                    continue                       # a mangled line, not a print from 1970
+                except (TypeError, ValueError) as exc:
+                    if strict:
+                        raise ValueError("malformed Binance aggTrade numeric field") from exc
+                    continue
+                if ts < MIN_PLAUSIBLE_MS or not math.isfinite(price) or not math.isfinite(size):
+                    if strict:
+                        raise ValueError("invalid Binance aggTrade timestamp, price or size")
+                    continue
                 if not (price > 0.0 and size > 0.0):
+                    if strict:
+                        raise ValueError("Binance aggTrade price and size must be positive")
+                    continue
+                maker_flag = str(row[6]).strip().lower()
+                if maker_flag not in ("true", "false"):
+                    if strict:
+                        raise ValueError("Binance aggTrade is_buyer_maker must be true or false")
                     continue
                 if since_ms is not None and ts < since_ms:
                     continue
                 if until_ms is not None and ts >= until_ms:
                     continue
-                side = Side.SELL if str(row[6]).strip().lower() == "true" else Side.BUY
+                side = Side.SELL if maker_flag == "true" else Side.BUY
                 yield Tick(timestamp_ms=ts, price=price, size=size, side=side, trade_id=str(trade_id))
 
 
 async def _stream_batches(zip_path: Path, start_ms: int, end_ms: int, batch: int, *,
-                          market: str = "futures/um"):
+                          market: str = "futures/um", strict: bool = False):
     """Parse the archive in a worker thread and hand batches back to the event loop, one at a time.
 
     A day of a liquid instrument is millions of rows: parsing it on the event loop would freeze every
@@ -189,13 +207,15 @@ async def _stream_batches(zip_path: Path, start_ms: int, end_ms: int, batch: int
     def produce() -> None:
         try:
             chunk: list[Tick] = []
-            for tick in read_agg_trades(zip_path, since_ms=start_ms, until_ms=end_ms, market=market):
+            for tick in read_agg_trades(zip_path, since_ms=start_ms, until_ms=end_ms, market=market, strict=strict):
                 chunk.append(tick)
                 if len(chunk) >= batch:
                     asyncio.run_coroutine_threadsafe(queue.put(chunk), loop).result()
                     chunk = []
             if chunk:
                 asyncio.run_coroutine_threadsafe(queue.put(chunk), loop).result()
+        except BaseException as exc:
+            asyncio.run_coroutine_threadsafe(queue.put(exc), loop).result()
         finally:
             asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
 
@@ -205,6 +225,8 @@ async def _stream_batches(zip_path: Path, start_ms: int, end_ms: int, batch: int
             item = await queue.get()
             if item is None:
                 break
+            if isinstance(item, BaseException):
+                raise item
             yield item
     finally:
         # A consumer that stops early must not leave the producer wedged with a full queue.

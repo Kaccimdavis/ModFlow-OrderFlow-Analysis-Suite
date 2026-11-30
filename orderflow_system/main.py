@@ -19,12 +19,14 @@ Data Sources:
 from __future__ import annotations
 
 import asyncio
+import time
 import logging
 import os
 import signal
 import sys
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, time as datetime_time, timezone
+from zoneinfo import ZoneInfo
 from typing import Optional
 
 from orderflow_system.analytics.session import session_window
@@ -46,7 +48,7 @@ from orderflow_system.config.settings import (
     DASHBOARD,
 )
 from orderflow_system.data.models import (
-    Tick, Candle, Signal, OrderbookSnapshot,
+    Tick, Candle, Signal, SignalType, OrderbookSnapshot,
 )
 from orderflow_system.data.bybit_feed import BybitFeed
 from orderflow_system.data.binance_feed import BinanceFeed
@@ -54,6 +56,7 @@ from orderflow_system.data.hyperliquid_feed import HyperliquidFeed
 from orderflow_system.data.okx_feed import OkxFeed
 from orderflow_system.data.mt5_feed import MT5Feed
 from orderflow_system.data.candle_builder import CandleBuilder
+from orderflow_system.data.source_store import SourceTick, SourceTickStore
 from orderflow_system.data.database import Database
 from orderflow_system.analytics.volume_profile import VolumeProfileEngine
 from orderflow_system.analytics.delta import DeltaEngine
@@ -71,6 +74,18 @@ from orderflow_system.dashboard.websocket_manager import WebSocketManager
 from orderflow_system.dashboard.app import app as dashboard_app, set_system, ws_manager
 
 logger = logging.getLogger("orderflow_system")
+
+
+def _freyr_entry_session_open(now: datetime | None = None) -> bool:
+    """London or New York weekday session, with DST handled by IANA time zones."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    london = current.astimezone(ZoneInfo("Europe/London"))
+    new_york = current.astimezone(ZoneInfo("America/New_York"))
+    london_open = london.weekday() < 5 and datetime_time(8, 0) <= london.time() < datetime_time(16, 30)
+    new_york_open = new_york.weekday() < 5 and datetime_time(9, 30) <= new_york.time() < datetime_time(16, 0)
+    return london_open or new_york_open
 
 
 class InstrumentPipeline:
@@ -324,6 +339,11 @@ class OrderflowSystem:
         #: Buffered writes that failed (a locked disk, a full volume). Counted so a persistent
         #: problem is visible in the log without one warning per tick.
         self._db_write_failures = 0
+        self.source_tick_store: Optional[SourceTickStore] = None
+        self._source_tick_buffer: list[SourceTick] = []
+        self._source_tick_failures = 0
+        self._source_tick_buffer_limit = 10_000
+        self._source_tick_last_flush = 0.0
         # Bounded per-symbol tape buffer (dashboard initial fill + burst reads).
         # deque(maxlen=N) = O(1) append, fixed memory, no list copies on trim.
         self._recent_ticks_max = 500
@@ -343,6 +363,10 @@ class OrderflowSystem:
 
         # Initialize database
         await self.db.connect()
+        if self.data_source == DataSource.HYPERLIQUID:
+            self.source_tick_store = SourceTickStore(db_path_for_this_process())
+            await self.source_tick_store.connect()
+            logger.info("Hyperliquid source-tick recorder connected")
         logger.info("Database connected")
 
         # Initialize Telegram
@@ -432,6 +456,7 @@ class OrderflowSystem:
                 symbols=symbols,
                 on_tick=self._on_tick,
                 on_orderbook=self._on_orderbook,
+                on_source_tick=self._buffer_source_tick,
             )
             feed_tasks.append(self.feed.start())
             logger.info(f"Hyperliquid feed configured: {symbols}")
@@ -578,10 +603,57 @@ class OrderflowSystem:
             except Exception as exc:                  # noqa: BLE001 — timeout included
                 logger.warning("final tick flush did not finish: %s", exc)
             try:
+                await asyncio.wait_for(self._flush_source_ticks(), timeout=10)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("final Hyperliquid source-tick flush did not finish: %s", exc)
+            try:
+                if self.source_tick_store is not None:
+                    await asyncio.wait_for(self.source_tick_store.close(), timeout=10)
+                    self.source_tick_store = None
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Hyperliquid source-tick store close did not finish: %s", exc)
+            try:
                 await asyncio.wait_for(self.db.close(), timeout=10)
             except Exception as exc:                  # noqa: BLE001
                 logger.warning("database close did not finish: %s", exc)
         logger.info("System stopped.")
+
+    async def _buffer_source_tick(self, tick: SourceTick) -> None:
+        """Bounded live-print buffer; persistence errors never escape into the websocket reader."""
+        if self.source_tick_store is None:
+            return
+        if len(self._source_tick_buffer) >= self._source_tick_buffer_limit:
+            self._source_tick_failures += 1
+            if self._source_tick_failures in (1, 10, 100, 1000):
+                logger.warning("Hyperliquid source-tick buffer full; dropping newest print (%d lost)",
+                               self._source_tick_failures)
+            return
+        self._source_tick_buffer.append(tick)
+        now = time.monotonic()
+        if (len(self._source_tick_buffer) >= self._tick_batch_size
+                and now - self._source_tick_last_flush >= 1.0):
+            await self._flush_source_ticks()
+
+    async def _flush_source_ticks(self) -> None:
+        buffer = getattr(self, "_source_tick_buffer", None)
+        store = getattr(self, "source_tick_store", None)
+        if not buffer or store is None:
+            return
+        batch = buffer
+        self._source_tick_buffer = []
+        self._source_tick_last_flush = time.monotonic()
+        try:
+            await store.insert_batch(batch)
+        except Exception as exc:  # noqa: BLE001 — keep the market feed alive
+            self._source_tick_buffer = batch + self._source_tick_buffer
+            overflow = max(0, len(self._source_tick_buffer) - self._source_tick_buffer_limit)
+            if overflow:
+                self._source_tick_buffer = self._source_tick_buffer[:-overflow]
+                self._source_tick_failures += overflow
+            self._source_tick_failures += len(batch)
+            if self._source_tick_failures in (len(batch), 10, 100, 1000):
+                logger.warning("Hyperliquid source-tick persistence failed (%d prints lost): %s",
+                               self._source_tick_failures, exc)
 
     async def _drain_tick_buffers(self) -> None:
         """Persist whatever the last batch left behind, before the database closes.
@@ -688,6 +760,21 @@ class OrderflowSystem:
             return
 
         await pipeline.process_tick(tick)
+
+        # ModFlow owns price-triggered exits. Check every live print so Freyr never
+        # reconstructs stop-loss / take-profit outcomes from a separate quote scanner.
+        exit_event = self.aggregator.check_price_exit(symbol, tick.price, tick.timestamp_ms)
+        if exit_event is not None:
+            trade = self.aggregator.get_active_trade(symbol)
+            persist_aggregate = getattr(self, "_on_aggregated_signal", None)
+            if persist_aggregate is not None:
+                try:
+                    await persist_aggregate(symbol, exit_event, trade)
+                except Exception:
+                    logger.exception("ModFlow trade-exit persistence failed for %s", symbol)
+            await self.ws_manager.broadcast_signal(symbol, exit_event)
+            if trade is not None:
+                await self.ws_manager.broadcast_trade_state(symbol, trade)
 
         # Broadcast to dashboard (throttled by ws_manager)
         await self.ws_manager.broadcast_tick(
@@ -872,11 +959,23 @@ class OrderflowSystem:
     ):
         """Route a signal through the aggregator and send alerts.
 
+        In hosted Freyr mode, new gold absorption entries are accepted only during
+        London/New York sessions. Existing positions continue to receive management
+        signals outside those windows.
+
         MEM-A1-09: both halves are guarded with the same rule as the tick path (:671-685) —
         this runs inside the venue's frame handler (orderbook sweeps) and the candle-close
         callback, and one transient persistence or alert error must not escape into the feed
         loop (the tick path was hardened for exactly this; the signal path was not).
         """
+        if (
+            os.environ.get("FREYR_MODFLOW_SESSIONS_ONLY") == "1"
+            and symbol == "XAUUSDT"
+            and signal.signal_type == SignalType.ABSORPTION
+            and not _freyr_entry_session_open()
+        ):
+            return
+
         # Store raw signal
         try:
             await self.db.insert_signal(symbol, signal)
@@ -901,6 +1000,12 @@ class OrderflowSystem:
 
             if agg:
                 trade = self.aggregator.get_active_trade(symbol)
+                persist_aggregate = getattr(self, "_on_aggregated_signal", None)
+                if persist_aggregate is not None:
+                    try:
+                        await persist_aggregate(symbol, agg, trade)
+                    except Exception:
+                        logger.exception("ModFlow signal event persistence failed for %s", symbol)
                 await self.telegram.send_signal_alert(symbol, agg, bias, trade)
 
                 # Broadcast signal + trade state to dashboard
@@ -958,6 +1063,9 @@ class OrderflowSystem:
                 prune_interval = max(1, _ph) * 3600
             except Exception:                        # noqa: BLE001 — keep the last good interval
                 pass
+
+            # Flush source-aware Hyperliquid prints before the legacy instrument-only ticks.
+            await self._flush_source_ticks()
 
             # Flush remaining tick buffers. Guarded per symbol: this loop also rebuilds the volume
             # profiles, runs retention and broadcasts stats, and one failing write must not end it

@@ -1,0 +1,630 @@
+"""Freyr's hosted ModFlow engine API.
+
+This service runs the existing ModFlow pipeline as the sole trading-intelligence
+process. It deliberately exposes read-only, authenticated signal delivery; it
+does not accept Freyr-generated candidates or allow Freyr to make trade decisions.
+"""
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import hashlib
+import hmac
+import json
+import logging
+import os
+import sqlite3
+import threading
+import time
+import urllib.request
+from contextlib import asynccontextmanager
+from enum import Enum
+from typing import Any
+
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+
+from orderflow_system.config import settings as runtime_settings
+from orderflow_system.config.settings import DataSource, get_gold_config
+from orderflow_system.data.binance_feed import BinanceFeed
+from orderflow_system.main import OrderflowSystem
+
+SIGNATURE_WINDOW_SECONDS = 60
+MAX_SIGNAL_ROWS = 100
+
+logger = logging.getLogger(__name__)
+
+
+def choose_gold_data_source(binance_symbols: dict[str, bool]) -> DataSource:
+    """Prefer Binance XAUUSDT; use Hyperliquid xyz:GOLD when Binance does not list it."""
+    return DataSource.BINANCE if binance_symbols.get("XAUUSDT", False) else DataSource.HYPERLIQUID
+
+
+async def probe_gold_data_source() -> DataSource:
+    try:
+        availability = await asyncio.to_thread(BinanceFeed.validate_symbols, ["XAUUSDT"])
+    except Exception as exc:  # noqa: BLE001 — unavailable primary feed selects the fallback
+        logger.warning("Binance XAUUSDT probe failed; selecting Hyperliquid xyz:GOLD: %s", exc)
+        availability = {}
+    source = choose_gold_data_source(availability)
+    logger.info("Freyr Gold primary/fallback source selected: %s", source.value)
+    return source
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if dataclasses.is_dataclass(value):
+        return {key: _json_value(item) for key, item in dataclasses.asdict(value).items()}
+    if isinstance(value, dict):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_value(item) for item in value]
+    return value
+
+
+def _verify_request(method: str, path: str, timestamp: str, nonce: str, signature: str) -> bool:
+    secret = os.environ.get("FREYR_MODFLOW_SHARED_SECRET", "")
+    if len(secret) < 32 or not timestamp or not nonce or not signature:
+        return False
+    try:
+        request_time = int(timestamp)
+        # The client sends a canonical UUID nonce; reject malformed values before storage.
+        import uuid
+        if str(uuid.UUID(nonce)) != nonce.lower():
+            return False
+    except (TypeError, ValueError, AttributeError):
+        return False
+    now = int(time.time())
+    if abs(now - request_time) > SIGNATURE_WINDOW_SECONDS:
+        return False
+    canonical = f"{timestamp}\n{nonce}\n{method.upper()}\n{path}\n".encode("utf-8")
+    expected = hmac.new(secret.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
+def _signed_json_response(payload: dict[str, Any], timestamp: str, nonce: str) -> Response:
+    """Bind the response body to the authenticated request with a SHA-256 content hash."""
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    content_hash = hashlib.sha256(body).hexdigest()
+    canonical = f"{timestamp}\n{nonce}\nGET\n/v1/signals\n{content_hash}\n".encode("utf-8")
+    secret = os.environ["FREYR_MODFLOW_SHARED_SECRET"].encode("utf-8")
+    signature = hmac.new(secret, canonical, hashlib.sha256).hexdigest()
+    return Response(
+        content=body,
+        media_type="application/json",
+        headers={
+            "x-modflow-timestamp": timestamp,
+            "x-modflow-nonce": nonce,
+            "x-modflow-content-sha256": content_hash,
+            "x-modflow-signature": signature,
+        },
+    )
+
+
+class FreyrEventStore:
+    """Durable outbox for ModFlow decisions and the active gold trade state."""
+
+    def __init__(self, path: str):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        self._lock = threading.Lock()
+        self.healthy = True
+        self._db = sqlite3.connect(path, check_same_thread=False, timeout=10)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA synchronous=FULL")
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS freyr_events ("
+            "event_id TEXT PRIMARY KEY, timestamp_ms INTEGER NOT NULL, payload TEXT NOT NULL, "
+            "dispatched_at_ms INTEGER)"
+        )
+        event_columns = {row[1] for row in self._db.execute("PRAGMA table_info(freyr_events)").fetchall()}
+        if "dispatched_at_ms" not in event_columns:
+            self._db.execute("ALTER TABLE freyr_events ADD COLUMN dispatched_at_ms INTEGER")
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS freyr_trade_state ("
+            "symbol TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)"
+        )
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS freyr_milestones ("
+            "entry_time_ms INTEGER PRIMARY KEY, milestone_pips INTEGER NOT NULL)"
+        )
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS freyr_nonces ("
+            "nonce TEXT PRIMARY KEY, created_at_s INTEGER NOT NULL)"
+        )
+        self._db.commit()
+
+    def claim_nonce(self, nonce: str, now_seconds: int | None = None) -> bool:
+        """Atomically claim a signed request nonce; duplicate requests are rejected."""
+        now = int(now_seconds if now_seconds is not None else time.time())
+        cutoff = now - (SIGNATURE_WINDOW_SECONDS * 2)
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                self._db.execute("DELETE FROM freyr_nonces WHERE created_at_s < ?", (cutoff,))
+                self._db.execute(
+                    "INSERT INTO freyr_nonces(nonce, created_at_s) VALUES (?, ?)",
+                    (nonce, now),
+                )
+                self._db.commit()
+                return True
+            except sqlite3.IntegrityError:
+                self._db.rollback()
+                return False
+            except Exception:
+                self._db.rollback()
+                self.healthy = False
+                raise
+
+    def append(self, symbol: str, aggregate: Any, trade: Any) -> None:
+        payload = _json_value(aggregate)
+        payload["symbol"] = symbol
+        trade_payload = _json_value(trade) if trade is not None else None
+        payload["active_trade"] = trade_payload
+        event_key = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        event_id = hashlib.sha256(event_key.encode("utf-8")).hexdigest()
+        timestamp_ms = int(payload.get("timestamp_ms") or time.time() * 1000)
+        with self._lock:
+            self._db.execute(
+                "INSERT OR IGNORE INTO freyr_events(event_id, timestamp_ms, payload) VALUES (?, ?, ?)",
+                (event_id, timestamp_ms, json.dumps(payload, separators=(",", ":"))),
+            )
+            if trade_payload is not None:
+                self._db.execute(
+                    "INSERT INTO freyr_trade_state(symbol, payload, updated_at_ms) VALUES (?, ?, ?) "
+                    "ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload, updated_at_ms=excluded.updated_at_ms",
+                    (symbol, json.dumps(trade_payload, separators=(",", ":")), int(time.time() * 1000)),
+                )
+            self._db.execute("DELETE FROM freyr_events WHERE timestamp_ms < ?", (int(time.time() * 1000) - 30 * 86400_000,))
+            self._db.commit()
+
+    async def append_async(self, symbol: str, aggregate: Any, trade: Any) -> None:
+        try:
+            await asyncio.to_thread(self.append, symbol, aggregate, trade)
+            self.healthy = True
+        except Exception:
+            self.healthy = False
+            raise
+
+    def latest_events(self, limit: int = MAX_SIGNAL_ROWS) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT event_id, payload FROM freyr_events ORDER BY timestamp_ms DESC LIMIT ?",
+                (max(1, min(limit, MAX_SIGNAL_ROWS)),),
+            ).fetchall()
+        events = []
+        for event_id, raw_payload in reversed(rows):
+            payload = json.loads(raw_payload)
+            payload["event_id"] = str(event_id)
+            events.append(payload)
+        return events
+
+    def pending_events(self, limit: int = 1000) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT event_id, payload FROM freyr_events WHERE dispatched_at_ms IS NULL "
+                "ORDER BY timestamp_ms ASC, event_id ASC LIMIT ?",
+                (max(1, min(limit, 5000)),),
+            ).fetchall()
+        events = []
+        for event_id, raw_payload in rows:
+            payload = json.loads(raw_payload)
+            payload["event_id"] = str(event_id)
+            events.append(payload)
+        return events
+
+    def load_trade(self, symbol: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT payload FROM freyr_trade_state WHERE symbol = ?", (symbol,)
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def last_milestone(self, entry_time_ms: int) -> int:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT milestone_pips FROM freyr_milestones WHERE entry_time_ms = ?",
+                (entry_time_ms,),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def append_milestone(self, entry_time_ms: int, milestone_pips: int, symbol: str, event: dict[str, Any], trade: Any) -> bool:
+        payload = _json_value(event)
+        payload["symbol"] = symbol
+        payload["active_trade"] = _json_value(trade) if trade is not None else None
+        event_id = hashlib.sha256(
+            f"milestone:{entry_time_ms}:{milestone_pips}".encode("utf-8")
+        ).hexdigest()
+        timestamp_ms = int(payload.get("timestamp_ms") or time.time() * 1000)
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute(
+                    "SELECT milestone_pips FROM freyr_milestones WHERE entry_time_ms = ?",
+                    (entry_time_ms,),
+                ).fetchone()
+                last = int(row[0]) if row else 0
+                if milestone_pips <= last:
+                    self._db.rollback()
+                    self.healthy = True
+                    return False
+                self._db.execute(
+                    "INSERT OR IGNORE INTO freyr_events(event_id, timestamp_ms, payload) VALUES (?, ?, ?)",
+                    (event_id, timestamp_ms, json.dumps(payload, separators=(",", ":"))),
+                )
+                self._db.execute(
+                    "INSERT INTO freyr_milestones(entry_time_ms, milestone_pips) VALUES (?, ?) "
+                    "ON CONFLICT(entry_time_ms) DO UPDATE SET milestone_pips = MAX(milestone_pips, excluded.milestone_pips)",
+                    (entry_time_ms, milestone_pips),
+                )
+                self._db.commit()
+                self.healthy = True
+                return True
+            except Exception:
+                self._db.rollback()
+                self.healthy = False
+                raise
+
+    async def append_milestone_async(self, entry_time_ms: int, milestone_pips: int, symbol: str, event: dict[str, Any], trade: Any) -> bool:
+        return await asyncio.to_thread(self.append_milestone, entry_time_ms, milestone_pips, symbol, event, trade)
+
+    def pending_dispatches(self, limit: int = 100) -> list[str]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT event_id FROM freyr_events WHERE dispatched_at_ms IS NULL "
+                "ORDER BY timestamp_ms ASC, event_id ASC LIMIT ?",
+                (max(1, min(limit, 1000)),),
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def mark_dispatched(self, event_ids: list[str]) -> None:
+        if not event_ids:
+            return
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                for start in range(0, len(event_ids), 500):
+                    batch = event_ids[start:start + 500]
+                    placeholders = ",".join("?" for _ in batch)
+                    self._db.execute(
+                        f"UPDATE freyr_events SET dispatched_at_ms = ? WHERE event_id IN ({placeholders})",
+                        (int(time.time() * 1000), *batch),
+                    )
+                self._db.commit()
+                self.healthy = True
+            except Exception:
+                self._db.rollback()
+                self.healthy = False
+                raise
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+
+def _milestone_pips(price: float, entry_price: float, direction: str, pip_size: float = 0.1, step: int = 20) -> int:
+    if pip_size <= 0 or step <= 0:
+        raise ValueError("pip_size and step must be positive")
+    move = (price - entry_price) * (1 if direction.lower() == "buy" else -1)
+    return int(max(0.0, move / pip_size) // step) * step
+
+
+def _restore_trade(raw: dict[str, Any]):
+    from orderflow_system.data.models import Signal, SignalType, Side, TradePhase, TradeState
+
+    def restore_signal(item: dict[str, Any]) -> Signal:
+        return Signal(
+            timestamp_ms=int(item["timestamp_ms"]),
+            signal_type=SignalType(item["signal_type"]),
+            direction=Side(item["direction"]),
+            price_level=float(item["price_level"]),
+            strength=float(item.get("strength") or 0),
+            details=dict(item.get("details") or {}),
+        )
+
+    return TradeState(
+        instrument=str(raw["instrument"]),
+        direction=Side(raw["direction"]),
+        phase=TradePhase(raw["phase"]),
+        qualified_level=float(raw.get("qualified_level") or 0),
+        entry_price=float(raw.get("entry_price") or 0),
+        stop_loss=float(raw.get("stop_loss") or 0),
+        take_profit=float(raw.get("take_profit") or 0),
+        break_even_price=float(raw.get("break_even_price") or 0),
+        trail_stop=float(raw.get("trail_stop") or 0),
+        absorption_signals=[restore_signal(item) for item in raw.get("absorption_signals", [])],
+        initiative_signals=[restore_signal(item) for item in raw.get("initiative_signals", [])],
+        entry_time_ms=int(raw.get("entry_time_ms") or 0),
+        rr_ratio=float(raw.get("rr_ratio") or 0),
+        pnl_ticks=float(raw.get("pnl_ticks") or 0),
+        notes=str(raw.get("notes") or ""),
+    )
+
+
+def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSystem:
+    engine = OrderflowSystem(instruments=[get_gold_config()], data_source=source)
+    engine.aggregator.min_composite_score = 70.0
+    saved_trade = store.load_trade("XAUUSDT")
+    if saved_trade:
+        engine.aggregator._active_trades["XAUUSDT"] = _restore_trade(saved_trade)
+    previous_events = store.latest_events(1)
+    if previous_events:
+        engine.aggregator._last_signal_time["XAUUSDT"] = int(previous_events[-1].get("timestamp_ms") or 0)
+
+    async def persist_aggregate(symbol: str, aggregate: Any, trade: Any) -> None:
+        await store.append_async(symbol, aggregate, trade)
+
+    engine._on_aggregated_signal = persist_aggregate
+    return engine
+
+
+async def monitor_trade_milestones(app: FastAPI, store: FreyrEventStore) -> None:
+    """Emit durable +20-pip gold milestones from ModFlow's live trade state."""
+    pip_size = 0.1
+    milestone_step = 20
+    while True:
+        try:
+            engine: OrderflowSystem = app.state.engine
+            pipeline = engine.pipelines.get("XAUUSDT")
+            trade = engine.aggregator.get_active_trade("XAUUSDT")
+            if pipeline is not None and trade is not None and engine._running:
+                phase = str(getattr(trade.phase, "value", trade.phase))
+                latest = engine._last_candles.get("XAUUSDT")
+                candle_age = int(time.time() * 1000) - int(latest.timestamp_ms) if latest else None
+                price = float(pipeline._current_price or 0)
+                if (
+                    phase in {"position_open", "break_even", "trailing"}
+                    and trade.entry_time_ms > 0
+                    and price > 0
+                    and candle_age is not None
+                    and 0 <= candle_age <= 180_000
+                ):
+                    direction = str(getattr(trade.direction, "value", trade.direction)).lower()
+                    reached = _milestone_pips(price, float(trade.entry_price), direction, pip_size, milestone_step)
+                    last = await asyncio.to_thread(store.last_milestone, int(trade.entry_time_ms))
+                    for milestone in range(last + milestone_step, reached + 1, milestone_step):
+                        now_ms = int(time.time() * 1000)
+                        event = {
+                            "timestamp_ms": now_ms,
+                            "symbol": "XAUUSDT",
+                            "direction": direction,
+                            "composite_score": 0.0,
+                            "action": "milestone",
+                            "entry_price": float(trade.entry_price),
+                            "observed_price": price,
+                            "suggested_sl": float(trade.stop_loss),
+                            "suggested_tp": float(trade.take_profit),
+                            "risk_reward": float(trade.rr_ratio),
+                            "notes": f"+{milestone} gold pips reached at {price:.2f}. ModFlow continues managing the trade.",
+                            "signals": [],
+                        }
+                        await store.append_milestone_async(int(trade.entry_time_ms), milestone, "XAUUSDT", event, trade)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("ModFlow milestone monitor failed")
+            store.healthy = False
+        await asyncio.sleep(1.0)
+
+
+def _trigger_freyr_signal_scan(url: str, secret: str) -> None:
+    request = urllib.request.Request(
+        url,
+        method="GET",
+        headers={
+            "Authorization": f"Bearer {secret}",
+            "Cache-Control": "no-store",
+            "User-Agent": "ModFlow-Freyr-Event-Dispatcher/1.0",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=70) as response:
+        status = int(response.status)
+        body = response.read()
+    if status < 200 or status >= 300:
+        raise RuntimeError(f"Freyr signal scan returned HTTP {status}")
+    result = json.loads(body.decode("utf-8"))
+    if not result.get("ok", False):
+        raise RuntimeError("Freyr signal scan did not confirm successful processing")
+
+
+async def dispatch_freyr_events(store: FreyrEventStore) -> None:
+    """Push durable ModFlow outbox events into Freyr; retry until Freyr confirms processing."""
+    url = os.environ.get("FREYR_WEBHOOK_URL", "").strip()
+    secret = os.environ.get("FREYR_CRON_SECRET", "").strip()
+    if os.environ.get("FREYR_WEBHOOK_ENABLED", "0") != "1" or not url or not secret:
+        logger.warning("Freyr event push is disabled or awaiting FREYR_WEBHOOK_URL/FREYR_CRON_SECRET configuration")
+        while True:
+            await asyncio.sleep(30.0)
+
+    retry_delay = 2.0
+    while True:
+        try:
+            pending = await asyncio.to_thread(store.pending_dispatches, 1000)
+            if not pending:
+                retry_delay = 2.0
+                await asyncio.sleep(2.0)
+                continue
+            await asyncio.to_thread(_trigger_freyr_signal_scan, url, secret)
+            await asyncio.to_thread(store.mark_dispatched, pending)
+            retry_delay = 2.0
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Freyr event push failed; retrying in %.1f seconds", retry_delay)
+            await asyncio.sleep(retry_delay)
+            retry_delay = min(retry_delay * 2.0, 60.0)
+
+
+async def monitor_feed_failover(app: FastAPI, store: FreyrEventStore) -> None:
+    """Switch from Binance to Hyperliquid after 60 seconds of sustained feed staleness."""
+    stale_checks = 0
+    while True:
+        try:
+            await asyncio.sleep(15.0)
+            if app.state.data_source != DataSource.BINANCE:
+                continue
+            engine: OrderflowSystem = app.state.engine
+            pipeline = engine.pipelines.get("XAUUSDT")
+            latest = engine._last_candles.get("XAUUSDT")
+            age_ms = int(time.time() * 1000) - int(latest.timestamp_ms) if latest else None
+            fresh = bool(
+                engine._running and pipeline is not None and pipeline._tick_count > 0
+                and age_ms is not None and 0 <= age_ms <= 180_000
+            )
+            stale_checks = 0 if fresh else stale_checks + 1
+            if stale_checks < 4:
+                continue
+
+            logger.warning("Binance XAUUSDT feed stale for 60 seconds; switching to Hyperliquid xyz:GOLD")
+            try:
+                await engine.stop()
+            except Exception:
+                logger.exception("Failed to stop stale Binance ModFlow engine")
+            old_task = app.state.engine_task
+            if not old_task.done():
+                old_task.cancel()
+            await asyncio.gather(old_task, return_exceptions=True)
+
+            fallback = build_gold_engine(DataSource.HYPERLIQUID, store)
+            app.state.engine = fallback
+            app.state.data_source = DataSource.HYPERLIQUID
+            app.state.market_source = "Hyperliquid xyz:GOLD"
+            app.state.engine_task = asyncio.create_task(fallback.start(), name="modflow-gold-hyperliquid-fallback")
+            stale_checks = 0
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("ModFlow primary-to-fallback feed switch failed")
+            await asyncio.sleep(15.0)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # A hosted worker must never start the desktop dashboard or bind its local-only API.
+    runtime_settings.DASHBOARD.enabled = False
+    runtime_settings.DB_PATH = os.environ.get("MODFLOW_DB_PATH", "/data/modflow.db")
+    os.environ.setdefault("FREYR_MODFLOW_SESSIONS_ONLY", "1")
+    store = FreyrEventStore(os.environ.get("MODFLOW_EVENT_DB_PATH", "/data/modflow-events.sqlite3"))
+    source = await probe_gold_data_source()
+    engine = build_gold_engine(source, store)
+
+    app.state.event_store = store
+    app.state.engine = engine
+    app.state.data_source = source
+    app.state.market_source = "Binance USDⓈ-M XAUUSDT" if source == DataSource.BINANCE else "Hyperliquid xyz:GOLD"
+    app.state.engine_task = asyncio.create_task(engine.start(), name="modflow-gold-engine")
+    app.state.milestone_task = asyncio.create_task(
+        monitor_trade_milestones(app, store), name="modflow-gold-milestones"
+    )
+    app.state.failover_task = asyncio.create_task(
+        monitor_feed_failover(app, store), name="modflow-gold-feed-failover"
+    )
+    app.state.webhook_task = asyncio.create_task(
+        dispatch_freyr_events(store), name="modflow-freyr-event-dispatcher"
+    )
+    try:
+        yield
+    finally:
+        for task_name in ("failover_task", "milestone_task", "webhook_task"):
+            task = getattr(app.state, task_name)
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        current_engine: OrderflowSystem = app.state.engine
+        try:
+            await current_engine.stop()
+        finally:
+            task = app.state.engine_task
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            store.close()
+
+
+app = FastAPI(
+    title="ModFlow Freyr Engine",
+    version="1.0.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
+)
+
+
+@app.get("/health")
+async def health(request: Request):
+    engine: OrderflowSystem | None = getattr(request.app.state, "engine", None)
+    if engine is None:
+        return JSONResponse({"ok": False, "engine": "stopped"}, status_code=503)
+    pipeline = engine.pipelines.get("XAUUSDT")
+    if pipeline is None:
+        return JSONResponse({"ok": False, "engine": "misconfigured", "symbol": "XAUUSDT"}, status_code=503)
+    latest = engine._last_candles.get("XAUUSDT")
+    observed_ms = int(latest.timestamp_ms) if latest else 0
+    age_ms = max(0, int(time.time() * 1000) - observed_ms) if observed_ms else None
+    store: FreyrEventStore = request.app.state.event_store
+    market_data_fresh = bool(pipeline._tick_count > 0 and age_ms is not None and age_ms <= 180_000)
+    ready = bool(engine._running and store.healthy)
+    payload = {
+        "ok": ready,
+        "event_store_healthy": store.healthy,
+        "market_data_fresh": market_data_fresh,
+        "webhook_configured": bool(os.environ.get("FREYR_WEBHOOK_ENABLED", "0") == "1" and os.environ.get("FREYR_WEBHOOK_URL") and os.environ.get("FREYR_CRON_SECRET")),
+        "engine": "running" if engine._running else "starting",
+        "symbol": "XAUUSD",
+        "source": request.app.state.market_source,
+        "ticks": pipeline._tick_count,
+        "last_candle_at": observed_ms or None,
+        "data_age_ms": age_ms,
+        "generated_at": int(time.time() * 1000),
+    }
+    return JSONResponse(payload, status_code=200 if ready else 503)
+
+
+@app.get("/v1/signals")
+async def signals(
+    request: Request,
+    x_freyr_timestamp: str = Header(default=""),
+    x_freyr_nonce: str = Header(default=""),
+    x_freyr_signature: str = Header(default=""),
+):
+    if not _verify_request("GET", "/v1/signals", x_freyr_timestamp, x_freyr_nonce, x_freyr_signature):
+        raise HTTPException(status_code=401, detail="Invalid or expired ModFlow signature")
+
+    store: FreyrEventStore = request.app.state.event_store
+    try:
+        if not store.claim_nonce(x_freyr_nonce):
+            raise HTTPException(status_code=401, detail="Replayed ModFlow request nonce")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("ModFlow nonce store unavailable")
+        raise HTTPException(status_code=503, detail="ModFlow authentication store unavailable") from exc
+
+    engine: OrderflowSystem | None = getattr(request.app.state, "engine", None)
+    if engine is None or not engine._running:
+        raise HTTPException(status_code=503, detail="ModFlow engine is not running")
+    pipeline = engine.pipelines.get("XAUUSDT")
+    latest = engine._last_candles.get("XAUUSDT")
+    observed_ms = int(latest.timestamp_ms) if latest else 0
+    age_ms = max(0, int(time.time() * 1000) - observed_ms) if observed_ms else None
+    if pipeline is None or pipeline._tick_count <= 0 or age_ms is None or age_ms > 180_000:
+        raise HTTPException(status_code=503, detail="Gold market data is unavailable or stale; publication is blocked")
+
+    if not store.healthy:
+        raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy; publication is blocked")
+    rows = store.latest_events(MAX_SIGNAL_ROWS)
+    active_trade = engine.aggregator.get_active_trade("XAUUSDT")
+    return _signed_json_response({
+        "ok": True,
+        "engine": "modflow",
+        "symbol": "XAUUSD",
+        "source": request.app.state.market_source,
+        "webhook_configured": bool(os.environ.get("FREYR_WEBHOOK_URL") and os.environ.get("FREYR_CRON_SECRET")),
+        "observed_at": observed_ms,
+        "data_age_ms": age_ms,
+        "signals": [_json_value(row) for row in rows],
+        "pending_events": [_json_value(row) for row in store.pending_events()],
+        "active_trade": _json_value(active_trade) if active_trade is not None else None,
+        "generated_at": int(time.time() * 1000),
+    }, x_freyr_timestamp, x_freyr_nonce)

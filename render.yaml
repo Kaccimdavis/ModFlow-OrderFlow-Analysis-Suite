@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: modflow-freyr-engine
+    runtime: docker
+    plan: 0.5c-512mb
+    region: frankfurt
+    dockerfilePath: ./Dockerfile.freyr
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    disk:
+      name: modflow-state
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: FREYR_MODFLOW_SHARED_SECRET
+        generateValue: true
+      - key: MODFLOW_DB_PATH
+        value: /data/modflow.db
+      - key: MODFLOW_EVENT_DB_PATH
+        value: /data/modflow-events.sqlite3
+      - key: FREYR_MODFLOW_SESSIONS_ONLY
+        value: "1"
+      - key: FREYR_WEBHOOK_URL
+        value: https://freyyy.vercel.app/api/cron/signals
+      - key: FREYR_WEBHOOK_ENABLED
+        value: "0"
+      - key: FREYR_CRON_SECRET
+        sync: false

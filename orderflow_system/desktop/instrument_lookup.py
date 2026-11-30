@@ -100,7 +100,8 @@ def source_reason(row: Mapping[str, Any], source: str, mt5_available: bool = Fal
     symbol = str(row.get("symbol") or "")
     src = str(source or "").lower()
     if src in ("bybit", "binance", "hyperliquid", "okx"):
-        bybit_ok = bool(row.get("bybit_symbol")) or symbol in _bybit_ish()
+        bybit_ok = (bool(row.get("bybit_symbol")) or symbol in _bybit_ish()
+                    or (src == "hyperliquid" and bool(row.get("hyperliquid_symbol"))))
         if not bybit_ok:
             return "Bybit perps list crypto only — switch to MT5 (Windows) for this instrument"
     if src in ("alpaca", "all"):
