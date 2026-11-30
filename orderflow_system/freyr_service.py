@@ -668,7 +668,9 @@ async def analysis_market_data(
     if not store.healthy:
         raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy")
 
-    candles = pipeline.candle_builder.get_recent_candles(500)
+    # Four screenshot slots include 4H. At 1m resolution, 5,000 closed bars
+    # provide enough history for at least 15 complete 4H candles.
+    candles = pipeline.candle_builder.get_recent_candles(5000)
     if len(candles) < 15:
         raise HTTPException(status_code=503, detail="ModFlow has insufficient closed candle history")
     book = pipeline.orderbook_tracker.latest_snapshot
