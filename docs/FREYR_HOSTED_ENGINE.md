@@ -8,7 +8,7 @@ Freyr's Next.js application is the user interface and notification inbox. This s
 - API: `orderflow_system.freyr_service:app`
 - Instrument: `XAUUSDT`; Binance USDⓈ-M is primary, with Hyperliquid `xyz:GOLD` as fallback
 - Entry sessions: London and New York weekdays; timezone/DST handled by IANA zones
-- Feed selection: checks Binance `XAUUSDT` at startup; selects Hyperliquid `xyz:GOLD` if Binance does not list/respond
+- Feed selection: Binance `XAUUSDT` primary; automatically switches to Hyperliquid `xyz:GOLD` if Binance is unavailable at startup or remains stale for 60 seconds
 - Publication floor: 70%, enforced inside ModFlow
 - State and event outbox: SQLite files under `/data`
 - Persistent Gold milestones: first +20 pips, then every additional +20 pips, with catch-up after reconnect/restart
