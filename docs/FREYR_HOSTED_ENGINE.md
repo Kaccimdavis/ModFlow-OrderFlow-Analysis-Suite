@@ -39,7 +39,7 @@ The container receives its listening port through `PORT`.
 
 ## Safety contract
 
-- Freyr signs every `GET /v1/signals` request with HMAC-SHA256 over timestamp, one-time UUID nonce, method, and path. ModFlow atomically stores claimed nonces and rejects replayed requests; signatures expire after 60 seconds.
+- Freyr signs every `GET /v1/signals` request with HMAC-SHA256 over timestamp, one-time UUID nonce, method, and path. ModFlow atomically stores claimed nonces and rejects replayed requests; signatures expire after 60 seconds. ModFlow signs the response against the same timestamp/nonce and SHA-256 body hash, which Freyr verifies before parsing or publishing any event.
 - The API is read-only. Freyr cannot submit candidates, change strategies, or alter trade levels.
 - The ModFlow event outbox is durable and deduplicated; the active trade state is restored on service restart.
 - ModFlow emits durable +20-pip Gold milestone events, catches up skipped levels after feed recovery, and deduplicates each milestone transactionally.
