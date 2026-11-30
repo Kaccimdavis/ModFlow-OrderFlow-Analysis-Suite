@@ -149,6 +149,13 @@ class FreyrEventStore:
             self._db.close()
 
 
+def _milestone_pips(price: float, entry_price: float, direction: str, pip_size: float = 0.1, step: int = 20) -> int:
+    if pip_size <= 0 or step <= 0:
+        raise ValueError("pip_size and step must be positive")
+    move = (price - entry_price) * (1 if direction.lower() == "buy" else -1)
+    return int(max(0.0, move / pip_size) // step) * step
+
+
 def _restore_trade(raw: dict[str, Any]):
     from orderflow_system.data.models import Signal, SignalType, Side, TradePhase, TradeState
 
@@ -202,9 +209,7 @@ async def monitor_trade_milestones(engine: OrderflowSystem, store: FreyrEventSto
                     and 0 <= candle_age <= 180_000
                 ):
                     direction = str(getattr(trade.direction, "value", trade.direction)).lower()
-                    move = (price - trade.entry_price) * (1 if direction == "buy" else -1)
-                    profit_pips = max(0.0, move / pip_size)
-                    reached = int(profit_pips // milestone_step) * milestone_step
+                    reached = _milestone_pips(price, float(trade.entry_price), direction, pip_size, milestone_step)
                     last = await asyncio.to_thread(store.last_milestone, int(trade.entry_time_ms))
                     for milestone in range(last + milestone_step, reached + 1, milestone_step):
                         now_ms = int(time.time() * 1000)
