@@ -20,3 +20,7 @@ services:
         value: /data/modflow-events.sqlite3
       - key: FREYR_MODFLOW_SESSIONS_ONLY
         value: "1"
+      - key: FREYR_WEBHOOK_URL
+        value: https://freyyy.vercel.app/api/cron/signals
+      - key: FREYR_CRON_SECRET
+        sync: false
