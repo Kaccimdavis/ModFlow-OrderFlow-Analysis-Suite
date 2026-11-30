@@ -46,7 +46,8 @@ def test_sell_take_profit_is_closed_by_modflow():
     engine, trade = _engine_with_trade(Side.SELL)
     event = engine.check_price_exit("XAUUSDT", 89.9, now_ms=1_800_000_001_000)
     assert event is not None
-    assert event.action == "tp_hit"
+    assert event.action == "exit"
+    assert event.notes.startswith("TAKE_PROFIT_HIT")
     assert trade.phase is TradePhase.CLOSED
     assert trade.pnl_ticks > 0
 
@@ -55,7 +56,8 @@ def test_sell_initial_stop_is_closed_by_modflow():
     engine, trade = _engine_with_trade(Side.SELL)
     event = engine.check_price_exit("XAUUSDT", 105.1, now_ms=1_800_000_001_000)
     assert event is not None
-    assert event.action == "sl_hit"
+    assert event.action == "exit"
+    assert event.notes.startswith("STOP_LOSS_HIT")
     assert trade.phase is TradePhase.CLOSED
     assert trade.pnl_ticks < 0
 
