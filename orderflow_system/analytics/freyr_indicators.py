@@ -37,6 +37,32 @@ def candle_vwap(candles: Iterable[Any]) -> dict[str, Any]:
     }
 
 
+def trade_vwap(trades: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """Calculate exact execution VWAP from the retained live trade tape."""
+    numerator = denominator = 0.0
+    points = []
+    for trade in trades:
+        try:
+            price, size = float(trade["price"]), float(trade["size"])
+            timestamp = int(trade.get("timestamp_ms") or 0)
+            if not isfinite(price) or not isfinite(size) or price <= 0 or size <= 0:
+                continue
+            numerator += price * size
+            denominator += size
+            points.append({"timestamp_ms": timestamp, "vwap": numerator / denominator})
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return {
+        "value": numerator / denominator if denominator else None,
+        "points": points,
+        "volume": denominator,
+        "trades": len(points),
+        "method": "live_trade_execution_price",
+        "quality": "actual" if denominator else "unavailable",
+        "note": "Exact execution VWAP over the latest retained live trade tape; window is bounded to 500 executions.",
+    }
+
+
 def trade_footprint(trades: Iterable[dict[str, Any]], tick_size: float) -> dict[str, Any]:
     """Aggregate actual aggressor-classified executions at price levels."""
     if not isfinite(float(tick_size)) or tick_size <= 0:
@@ -87,6 +113,61 @@ def historical_heatmap(snapshots: Iterable[dict[str, Any]], max_age_ms: int,
             "method": "timestamped_l2_snapshots",
             "note": None if len(rows) >= 2 else
                     "Historical heatmap requires at least two fresh timestamped L2 snapshots."}
+
+
+def trade_volume_profile(trades: Iterable[dict[str, Any]], tick_size: float) -> dict[str, Any]:
+    """Build exact volume-at-execution-price profile from retained live trades."""
+    if not isfinite(float(tick_size)) or tick_size <= 0:
+        raise ValueError("tick_size must be positive and finite")
+    bins: dict[float, float] = defaultdict(float)
+    total = 0.0
+    for trade in trades:
+        try:
+            price, size = float(trade["price"]), float(trade["size"])
+            if not isfinite(price) or not isfinite(size) or price <= 0 or size <= 0:
+                continue
+            level = round(round(price / tick_size) * tick_size, 8)
+            bins[level] += size
+            total += size
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    if not bins:
+        return {"levels": [], "poc": None, "vah": None, "val": None,
+                "hvn": [], "lvn": [], "total_volume": 0.0, "quality": "unavailable",
+                "method": "live_trade_at_price"}
+    ordered = sorted(bins.items())
+    poc_index = max(range(len(ordered)), key=lambda index: ordered[index][1])
+    target = total * 0.70
+    left = right = poc_index
+    accumulated = ordered[poc_index][1]
+    while accumulated < target and (left > 0 or right < len(ordered) - 1):
+        below = ordered[left - 1][1] if left > 0 else -1.0
+        above = ordered[right + 1][1] if right < len(ordered) - 1 else -1.0
+        if above >= below and right < len(ordered) - 1:
+            right += 1
+            accumulated += ordered[right][1]
+        elif left > 0:
+            left -= 1
+            accumulated += ordered[left][1]
+        else:
+            break
+    volumes = [volume for _, volume in ordered]
+    mean_volume = sum(volumes) / len(volumes)
+    hvn, lvn = [], []
+    for index, (price, volume) in enumerate(ordered):
+        prev = ordered[index - 1][1] if index else volume
+        nxt = ordered[index + 1][1] if index + 1 < len(ordered) else volume
+        if volume >= prev and volume >= nxt and volume > mean_volume * 1.5:
+            hvn.append(price)
+        if volume <= prev and volume <= nxt and volume < mean_volume * 0.5:
+            lvn.append(price)
+    return {
+        "levels": [{"price": price, "volume": volume} for price, volume in ordered],
+        "poc": ordered[poc_index][0], "vah": ordered[right][0], "val": ordered[left][0],
+        "hvn": hvn, "lvn": lvn, "total_volume": total, "value_area_percent": 70,
+        "quality": "actual", "method": "live_trade_at_price",
+        "note": "Exact traded volume at each price over the latest retained live trade tape; window is bounded to 500 executions.",
+    }
 
 
 def candle_volume_profile(candles: Iterable[Any], tick_size: float) -> dict[str, Any]:
