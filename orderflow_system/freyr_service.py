@@ -34,12 +34,12 @@ from orderflow_system.main import OrderflowSystem
 
 SIGNATURE_WINDOW_SECONDS = 60
 MAX_SIGNAL_ROWS = 100
-ANALYSIS_CANDLE_HISTORY = 8000  # More than 30 complete 4H candles from verified 1m data.
+ANALYSIS_CANDLE_HISTORY = 12000  # Enough calendar history to retain 30 completed 4H bars across weekends and feed gaps.
 
 logger = logging.getLogger(__name__)
 
 
-ANALYSIS_CANDLE_HISTORY = 8000
+ANALYSIS_CANDLE_HISTORY = 12000
 ANALYSIS_MIN_HISTORY = 7200  # 30 x 4H bars; never lower the analysis requirement to hide missing history.
 ANALYSIS_INTERVAL_MS = 60_000
 BINANCE_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
@@ -448,7 +448,7 @@ def _restore_trade(raw: dict[str, Any]):
 def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSystem:
     engine = OrderflowSystem(instruments=[get_gold_config()], data_source=source)
     # The generic desktop builder keeps 5,000 candles. The hosted analysis API needs
-    # 8,000 one-minute bars to verify 30 completed 4H candles without weakening validation.
+    # 12,000 one-minute bars to verify 30 completed 4H candles without weakening validation.
     pipeline = engine.pipelines.get("XAUUSDT")
     if pipeline is not None:
         pipeline.candle_builder._max_history = max(pipeline.candle_builder._max_history, ANALYSIS_CANDLE_HISTORY)
