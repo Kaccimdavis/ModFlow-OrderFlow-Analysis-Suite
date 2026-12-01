@@ -30,7 +30,7 @@ from orderflow_system.config import settings as runtime_settings
 from orderflow_system.config.settings import DataSource, get_gold_config
 from orderflow_system.data.binance_feed import BinanceFeed
 from orderflow_system.data.models import Candle
-from orderflow_system.main import OrderflowSystem
+from orderflow_system.main import OrderflowSystem, _freyr_entry_session_open
 
 SIGNATURE_WINDOW_SECONDS = 60
 MAX_SIGNAL_ROWS = 100
@@ -678,6 +678,13 @@ async def monitor_feed_failover(app: FastAPI, store: FreyrEventStore) -> None:
     while True:
         try:
             await asyncio.sleep(15.0)
+            # Outside the configured London/New York entry sessions, quiet tape is expected.
+            # Keep the selected venue connected and avoid pointless source-switch oscillation.
+            if not _freyr_entry_session_open():
+                stale_checks = 0
+                app.state.primary_recovery_checks = 0
+                continue
+
             engine: OrderflowSystem = app.state.engine
             market = _market_data_status(engine)
 
