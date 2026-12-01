@@ -33,6 +33,7 @@ from orderflow_system.data.models import Candle
 from orderflow_system.main import OrderflowSystem
 from orderflow_system.analytics.freyr_indicators import (
     candle_vwap, candle_volume_profile, historical_heatmap, trade_footprint,
+    trade_vwap, trade_volume_profile,
 )
 
 SIGNATURE_WINDOW_SECONDS = 60
@@ -909,12 +910,17 @@ async def analysis_market_data(
     now_ms = int(time.time() * 1000)
     tick_size = float(getattr(pipeline.config, "tick_size", 0.1) or 0.1)
     recent_ticks = engine.recent_ticks("XAUUSDT", 500)
-    footprint = trade_footprint([{
+    trade_rows = [{
         "timestamp_ms": int(tick.timestamp_ms),
         "price": float(tick.price),
         "size": float(tick.size),
         "side": getattr(tick.side, "value", str(tick.side)),
-    } for tick in recent_ticks], tick_size)
+    } for tick in recent_ticks]
+    footprint = trade_footprint(trade_rows, tick_size)
+    execution_vwap = trade_vwap(trade_rows)
+    vwap = execution_vwap if execution_vwap["quality"] == "actual" else candle_vwap(candles)
+    execution_profile = trade_volume_profile(trade_rows, tick_size)
+    volume_profile = execution_profile if execution_profile["quality"] == "actual" else candle_volume_profile(candles, tick_size)
     # Use only retained, timestamped, non-stale L2 snapshots. The engine
     # bounds this to 1,800 snapshots (~30 minutes at 1 Hz).
     raw_book_history = store.recent_orderbooks("XAUUSDT", 1800)
@@ -942,10 +948,10 @@ async def analysis_market_data(
             "buy_volume": float(candle.buy_volume), "sell_volume": float(candle.sell_volume),
         } for candle in candles],
         "indicators": {
-            "vwap": candle_vwap(candles),
+            "vwap": vwap,
             "footprint": footprint,
             "liquidity_heatmap": heatmap,
-            "volume_profile": candle_volume_profile(candles, tick_size),
+            "volume_profile": volume_profile,
         },
         "orderbook": _json_value(live_book) if live_book is not None else None,
         "orderbook_age_ms": book_age_ms if live_book is not None else None,
