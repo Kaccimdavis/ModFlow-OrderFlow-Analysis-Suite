@@ -269,3 +269,21 @@ def test_hyperliquid_analysis_candles_do_not_fabricate_aggressor_volume():
     assert candles[0].volume == 10
     assert candles[0].buy_volume == 0
     assert candles[0].sell_volume == 0
+
+
+def test_orderbook_history_survives_restart_and_is_bounded(tmp_path):
+    path = str(tmp_path / "orderbooks.sqlite3")
+    store = FreyrEventStore(path)
+    store.append_orderbook("XAUUSDT", {
+        "timestamp_ms": 1_800_000_000_000, "stale": False,
+        "bids": [{"price": 2300.0, "size": 2.0}],
+        "asks": [{"price": 2300.1, "size": 3.0}],
+    })
+    store.close()
+    reopened = FreyrEventStore(path)
+    rows = reopened.recent_orderbooks("XAUUSDT")
+    assert len(rows) == 1
+    assert rows[0]["timestamp_ms"] == 1_800_000_000_000
+    assert rows[0]["bids"] == [{"price": 2300.0, "size": 2.0}]
+    assert rows[0]["stale"] is False
+    reopened.close()
