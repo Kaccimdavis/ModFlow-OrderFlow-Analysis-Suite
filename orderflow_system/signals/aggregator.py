@@ -543,7 +543,7 @@ class SignalAggregator:
         ):
             return None
 
-        # Wilder-style true-range sample (simple mean of the latest 14 closed bars).
+        # Fourteen-bar average true range from completed candles.
         true_ranges: list[float] = []
         for index, candle in enumerate(candles):
             previous_close = candles[index - 1].close if index else candle.close
@@ -607,7 +607,13 @@ class SignalAggregator:
 
         # Gold is quoted to cents in the hosted XAUUSDT feed; preserve finer precision
         # for instruments whose configured tick size is smaller.
-        precision = max(0, min(8, int(round(-math.log10(tick_size))) if tick_size > 0 else 2))
+        precision = (
+            max(0, min(8, len(f"{tick_size:.8f}".rstrip("0").split(".")[-1])))
+            if tick_size > 0 else 2
+        )
+        if tick_size > 0:
+            sl = round(round(sl / tick_size) * tick_size, precision)
+            tp = round(round(tp / tick_size) * tick_size, precision)
         return round(sl, precision), round(tp, precision)
 
     def _find_qualified_level(
