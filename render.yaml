@@ -4,6 +4,7 @@ services:
     runtime: docker
     plan: 0.5c-512mb
     region: frankfurt
+    branch: freyr-modflow-sole-engine
     dockerfilePath: ./Dockerfile.freyr
     dockerContext: .
     healthCheckPath: /health
