@@ -127,6 +127,7 @@ class InstrumentPipeline:
         # Current price tracker
         self._current_price: float = 0.0
         self._tick_count: int = 0
+        self._last_tick_timestamp_ms: int = 0
         # Callback for routing candle-close signals to the system
         self._on_signals_callback = None
         # Callback for handing the closed candle itself to the system
@@ -138,6 +139,9 @@ class InstrumentPipeline:
         """Process a single tick through the pipeline."""
         self._current_price = tick.price
         self._tick_count += 1
+        tick_timestamp_ms = int(tick.timestamp_ms or 0)
+        if tick_timestamp_ms > self._last_tick_timestamp_ms:
+            self._last_tick_timestamp_ms = tick_timestamp_ms
         await self.candle_builder.process_tick(tick)
 
     async def process_orderbook(self, snapshot: OrderbookSnapshot):
