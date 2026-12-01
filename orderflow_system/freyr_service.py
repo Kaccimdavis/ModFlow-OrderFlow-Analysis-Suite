@@ -31,6 +31,9 @@ from orderflow_system.config.settings import DataSource, get_gold_config
 from orderflow_system.data.binance_feed import BinanceFeed
 from orderflow_system.data.models import Candle
 from orderflow_system.main import OrderflowSystem
+from orderflow_system.analytics.freyr_indicators import (
+    candle_vwap, candle_volume_profile, historical_heatmap, trade_footprint,
+)
 
 SIGNATURE_WINDOW_SECONDS = 60
 MAX_SIGNAL_ROWS = 100
@@ -854,6 +857,18 @@ async def analysis_market_data(
     book_age_ms = max(0, int(time.time() * 1000) - int(book.timestamp_ms)) if book else None
     live_book = book if book is not None and not book.stale and book_age_ms is not None and book_age_ms <= 60_000 else None
 
+    now_ms = int(time.time() * 1000)
+    tick_size = float(getattr(pipeline.config, "tick_size", 0.1) or 0.1)
+    recent_ticks = engine.recent_ticks("XAUUSDT", 500)
+    footprint = trade_footprint([{
+        "timestamp_ms": int(tick.timestamp_ms),
+        "price": float(tick.price),
+        "size": float(tick.size),
+        "side": getattr(tick.side, "value", str(tick.side)),
+    } for tick in recent_ticks], tick_size)
+    # The live tracker exposes only its latest snapshot. Never turn it into a
+    # historical heatmap: that requires a retained, timestamped L2 time series.
+    heatmap = historical_heatmap([], max_age_ms=60_000, now_ms=now_ms)
     return _signed_json_response({
         "ok": True,
         "engine": "modflow",
@@ -868,7 +883,13 @@ async def analysis_market_data(
             "low": float(candle.low), "close": float(candle.close), "volume": float(candle.volume),
             "buy_volume": float(candle.buy_volume), "sell_volume": float(candle.sell_volume),
         } for candle in candles],
+        "indicators": {
+            "vwap": candle_vwap(candles),
+            "footprint": footprint,
+            "liquidity_heatmap": heatmap,
+            "volume_profile": candle_volume_profile(candles, tick_size),
+        },
         "orderbook": _json_value(live_book) if live_book is not None else None,
         "orderbook_age_ms": book_age_ms if live_book is not None else None,
-        "generated_at": int(time.time() * 1000),
+        "generated_at": now_ms,
     }, x_freyr_timestamp, x_freyr_nonce, path=path)
