@@ -34,12 +34,10 @@ from orderflow_system.main import OrderflowSystem
 
 SIGNATURE_WINDOW_SECONDS = 60
 MAX_SIGNAL_ROWS = 100
-ANALYSIS_CANDLE_HISTORY = 12000  # Enough calendar history to retain 30 completed 4H bars across weekends and feed gaps.
+ANALYSIS_CANDLE_HISTORY = 12000  # Retain enough calendar history to verify 30 completed 4H bars.
 
 logger = logging.getLogger(__name__)
 
-
-ANALYSIS_CANDLE_HISTORY = 12000
 ANALYSIS_MIN_HISTORY = 7200  # 30 x 4H bars; never lower the analysis requirement to hide missing history.
 ANALYSIS_INTERVAL_MS = 60_000
 BINANCE_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
@@ -824,8 +822,8 @@ async def analysis_market_data(
     if not store.healthy:
         raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy")
 
-    # Four screenshot slots include 4H. At 1m resolution, 5,000 closed bars
-    # provide enough history for at least 15 complete 4H candles.
+    # Four screenshot slots include 4H. Keep 12,000 closed 1m bars available,
+    # while requiring at least 7,200 (30 complete 4H bars) before analysis.
     candles = pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)
     if len(candles) < ANALYSIS_MIN_HISTORY:
         async with ANALYSIS_HISTORY_LOCK:
