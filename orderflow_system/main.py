@@ -352,6 +352,7 @@ class OrderflowSystem:
         # 1,800 snapshots retain up to 30 minutes at 1 Hz without unbounded RAM growth.
         self._recent_orderbooks_max = 1800
         self._recent_orderbooks: dict[str, deque[dict]] = {}
+        self._last_orderbook_persisted_second: dict[str, int] = {}
         # Most recent closed candle per symbol (live /api/footprint + microstructure).
         self._last_candles: dict[str, Candle] = {}
         # Most recent signals per symbol, newest last (live /api/microstructure).
@@ -865,10 +866,14 @@ class OrderflowSystem:
         }
         history.append(history_row)
         persist_orderbook = getattr(self, "_persist_orderbook", None)
-        if persist_orderbook is not None:
+        second_bucket = int(snapshot.timestamp_ms) // 1000
+        last_persisted = self._last_orderbook_persisted_second.get(symbol, -1)
+        if persist_orderbook is not None and second_bucket > last_persisted:
+            self._last_orderbook_persisted_second[symbol] = second_bucket
             try:
                 await persist_orderbook(symbol, history_row)
             except Exception:
+                self._last_orderbook_persisted_second[symbol] = last_persisted
                 logger.exception("Persistent L2 history write failed for %s", symbol)
 
         sweep_signal = await pipeline.process_orderbook(snapshot)
