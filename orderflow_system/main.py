@@ -348,6 +348,10 @@ class OrderflowSystem:
         # deque(maxlen=N) = O(1) append, fixed memory, no list copies on trim.
         self._recent_ticks_max = 500
         self._recent_ticks: dict[str, deque[Tick]] = {}
+        # Bounded timestamped L2 history for Freyr's liquidity heatmap.
+        # 1,800 snapshots retain up to 30 minutes at 1 Hz without unbounded RAM growth.
+        self._recent_orderbooks_max = 1800
+        self._recent_orderbooks: dict[str, deque[dict]] = {}
         # Most recent closed candle per symbol (live /api/footprint + microstructure).
         self._last_candles: dict[str, Candle] = {}
         # Most recent signals per symbol, newest last (live /api/microstructure).
@@ -808,6 +812,15 @@ class OrderflowSystem:
                 batch.clear()
                 self._tick_buffers[symbol] = []
 
+    def recent_orderbooks(self, symbol: str, count: int = 1800) -> list[dict]:
+        """Oldest-first bounded L2 snapshot history for the liquidity heatmap."""
+        if count <= 0:
+            return []
+        buf = self._recent_orderbooks.get(symbol)
+        if not buf:
+            return []
+        return list(buf)[-count:]
+
     def recent_ticks(self, symbol: str, count: int = 200) -> list[Tick]:
         """Newest-last slice of the bounded tape buffer for *symbol*.
 
@@ -836,6 +849,20 @@ class OrderflowSystem:
         pipeline = self.pipelines.get(symbol)
         if not pipeline:
             return
+
+        # Preserve timestamped depth snapshots independently of the tracker. Stale or
+        # malformed snapshots are retained with provenance but never shown as live liquidity.
+        history = self._recent_orderbooks.setdefault(
+            symbol, deque(maxlen=self._recent_orderbooks_max)
+        )
+        history.append({
+            "timestamp_ms": int(snapshot.timestamp_ms),
+            "stale": bool(snapshot.stale),
+            "bids": [{"price": float(level.price), "size": float(level.quantity)}
+                     for level in snapshot.bids],
+            "asks": [{"price": float(level.price), "size": float(level.quantity)}
+                     for level in snapshot.asks],
+        })
 
         sweep_signal = await pipeline.process_orderbook(snapshot)
 
