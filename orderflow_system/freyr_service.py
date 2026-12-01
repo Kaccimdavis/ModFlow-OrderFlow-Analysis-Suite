@@ -261,6 +261,12 @@ class FreyrEventStore:
             "CREATE TABLE IF NOT EXISTS freyr_nonces ("
             "nonce TEXT PRIMARY KEY, created_at_s INTEGER NOT NULL)"
         )
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS freyr_orderbook_history ("
+            "symbol TEXT NOT NULL, timestamp_ms INTEGER NOT NULL, stale INTEGER NOT NULL, "
+            "payload TEXT NOT NULL, PRIMARY KEY(symbol, timestamp_ms))"
+        )
+        self._db.execute("CREATE INDEX IF NOT EXISTS idx_freyr_orderbook_history_time ON freyr_orderbook_history(symbol, timestamp_ms)")
         self._db.commit()
 
     def claim_nonce(self, nonce: str, now_seconds: int | None = None) -> bool:
@@ -426,6 +432,48 @@ class FreyrEventStore:
                 self.healthy = False
                 raise
 
+    def append_orderbook(self, symbol: str, snapshot: dict[str, Any]) -> None:
+        timestamp_ms = int(snapshot.get("timestamp_ms") or 0)
+        if timestamp_ms <= 0:
+            return
+        stale = bool(snapshot.get("stale", True))
+        payload = json.dumps({"bids": snapshot.get("bids", []), "asks": snapshot.get("asks", [])}, separators=(",", ":"), allow_nan=False)
+        cutoff = int(time.time() * 1000) - 30 * 60_000
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                self._db.execute(
+                    "INSERT OR REPLACE INTO freyr_orderbook_history(symbol, timestamp_ms, stale, payload) VALUES (?, ?, ?, ?)",
+                    (symbol, timestamp_ms, int(stale), payload),
+                )
+                self._db.execute("DELETE FROM freyr_orderbook_history WHERE symbol = ? AND timestamp_ms < ?", (symbol, cutoff))
+                self._db.execute(
+                    "DELETE FROM freyr_orderbook_history WHERE symbol = ? AND timestamp_ms NOT IN "
+                    "(SELECT timestamp_ms FROM freyr_orderbook_history WHERE symbol = ? ORDER BY timestamp_ms DESC LIMIT 1800)",
+                    (symbol, symbol),
+                )
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                self.healthy = False
+                raise
+
+    async def append_orderbook_async(self, symbol: str, snapshot: dict[str, Any]) -> None:
+        await asyncio.to_thread(self.append_orderbook, symbol, snapshot)
+
+    def recent_orderbooks(self, symbol: str, limit: int = 1800) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT timestamp_ms, stale, payload FROM freyr_orderbook_history "
+                "WHERE symbol = ? ORDER BY timestamp_ms DESC LIMIT ?",
+                (symbol, max(1, min(int(limit), 1800))),
+            ).fetchall()
+        result = []
+        for timestamp_ms, stale, raw in reversed(rows):
+            depth = json.loads(raw)
+            result.append({"timestamp_ms": int(timestamp_ms), "stale": bool(stale), **depth})
+        return result
+
     def close(self) -> None:
         with self._lock:
             self._db.close()
@@ -489,6 +537,7 @@ def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSy
         await store.append_async(symbol, aggregate, trade)
 
     engine._on_aggregated_signal = persist_aggregate
+    engine._persist_orderbook = store.append_orderbook_async
     return engine
 
 
