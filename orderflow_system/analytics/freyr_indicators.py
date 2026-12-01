@@ -106,10 +106,14 @@ def candle_volume_profile(candles: Iterable[Any], tick_size: float) -> dict[str,
                 continue
             first = round(round(low / tick_size) * tick_size, 8)
             last = round(round(high / tick_size) * tick_size, 8)
-            count = max(1, min(500, int(round((last - first) / tick_size)) + 1))
+            raw_count = max(1, int(round((last - first) / tick_size)) + 1)
+            # Preserve the entire candle range. Widen bins only when necessary
+            # to bound memory for unusually wide candles.
+            bin_step = tick_size if raw_count <= 500 else (last - first) / 499
+            count = max(1, min(500, int(round((last - first) / bin_step)) + 1))
             share = volume / count
             for index in range(count):
-                bins[round(first + index * tick_size, 8)] += share
+                bins[round(first + index * bin_step, 8)] += share
             total += volume
         except (TypeError, ValueError, OverflowError):
             continue
@@ -135,9 +139,23 @@ def candle_volume_profile(candles: Iterable[Any], tick_size: float) -> dict[str,
             accumulated += ordered[left][1]
         else:
             break
+    volumes = [volume for _, volume in ordered]
+    positive = [volume for volume in volumes if volume > 0]
+    mean_volume = sum(positive) / len(positive) if positive else 0.0
+    hvn = []
+    lvn = []
+    for index, (price, volume) in enumerate(ordered):
+        left_volume = ordered[index - 1][1] if index > 0 else volume
+        right_volume = ordered[index + 1][1] if index + 1 < len(ordered) else volume
+        if volume >= left_volume and volume >= right_volume and volume > mean_volume * 1.5:
+            hvn.append(price)
+        if volume <= left_volume and volume <= right_volume and volume < mean_volume * 0.5:
+            lvn.append(price)
     return {"levels": [{"price": p, "volume": v} for p, v in ordered],
             "poc": poc, "vah": max(selected), "val": min(selected),
+            "hvn": hvn, "lvn": lvn,
             "total_volume": total, "value_area_percent": 70,
+            "bin_size": bin_step if "bin_step" in locals() else tick_size,
             "quality": "estimated",
             "method": "uniform_candle_range_distribution",
             "note": "Estimated from OHLCV; exact profile requires trade-at-price volume."}
