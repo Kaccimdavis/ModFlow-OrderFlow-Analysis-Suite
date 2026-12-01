@@ -454,6 +454,7 @@ class FreyrEventStore:
                     (symbol, symbol),
                 )
                 self._db.commit()
+                self.healthy = True
             except Exception:
                 self._db.rollback()
                 self.healthy = False
