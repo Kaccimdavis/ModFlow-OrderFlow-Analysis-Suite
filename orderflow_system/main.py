@@ -855,14 +855,21 @@ class OrderflowSystem:
         history = self._recent_orderbooks.setdefault(
             symbol, deque(maxlen=self._recent_orderbooks_max)
         )
-        history.append({
+        history_row = {
             "timestamp_ms": int(snapshot.timestamp_ms),
             "stale": bool(snapshot.stale),
             "bids": [{"price": float(level.price), "size": float(level.quantity)}
                      for level in snapshot.bids],
             "asks": [{"price": float(level.price), "size": float(level.quantity)}
                      for level in snapshot.asks],
-        })
+        }
+        history.append(history_row)
+        persist_orderbook = getattr(self, "_persist_orderbook", None)
+        if persist_orderbook is not None:
+            try:
+                await persist_orderbook(symbol, history_row)
+            except Exception:
+                logger.exception("Persistent L2 history write failed for %s", symbol)
 
         sweep_signal = await pipeline.process_orderbook(snapshot)
 
