@@ -59,7 +59,7 @@ def trade_vwap(trades: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "trades": len(points),
         "method": "live_trade_execution_price",
         "quality": "actual" if denominator else "unavailable",
-        "note": "Exact execution VWAP over the latest retained live trade tape; window is bounded to 500 executions.",
+        "note": "Exact execution VWAP over the latest 500 in-memory live executions; resets on service restart.",
     }
 
 
@@ -89,7 +89,8 @@ def trade_footprint(trades: Iterable[dict[str, Any]], tick_size: float) -> dict[
                      "delta": buy - sell, "total_volume": buy + sell})
     return {"levels": rows, "trades": accepted,
             "quality": "actual" if accepted else "unavailable",
-            "method": "aggressor_classified_trade_at_price"}
+            "method": "aggressor_classified_trade_at_price",
+            "note": "Actual aggressor-side executions from the latest 500 in-memory live trades; resets on service restart."}
 
 
 def historical_heatmap(snapshots: Iterable[dict[str, Any]], max_age_ms: int,
@@ -166,7 +167,7 @@ def trade_volume_profile(trades: Iterable[dict[str, Any]], tick_size: float) -> 
         "poc": ordered[poc_index][0], "vah": ordered[right][0], "val": ordered[left][0],
         "hvn": hvn, "lvn": lvn, "total_volume": total, "value_area_percent": 70,
         "quality": "actual", "method": "live_trade_at_price",
-        "note": "Exact traded volume at each price over the latest retained live trade tape; window is bounded to 500 executions.",
+        "note": "Exact traded volume at each price over the latest 500 in-memory live executions; resets on service restart.",
     }
 
 
