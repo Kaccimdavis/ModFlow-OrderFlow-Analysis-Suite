@@ -269,3 +269,57 @@ def test_hyperliquid_analysis_candles_do_not_fabricate_aggressor_volume():
     assert candles[0].volume == 10
     assert candles[0].buy_volume == 0
     assert candles[0].sell_volume == 0
+
+
+
+def test_live_trade_freshness_does_not_depend_on_last_closed_candle():
+    from types import SimpleNamespace
+    from orderflow_system.freyr_service import _market_data_status
+
+    now = 1_800_000_000_000
+    pipeline = SimpleNamespace(
+        _tick_count=4,
+        _last_tick_timestamp_ms=now - 5_000,
+        orderbook_tracker=SimpleNamespace(latest_snapshot=None),
+    )
+    engine = SimpleNamespace(
+        pipelines={"XAUUSDT": pipeline},
+        _last_candles={"XAUUSDT": None},
+    )
+
+    status = _market_data_status(engine, now_ms=now)
+    assert status["trade_fresh"] is True
+    assert status["tick_age_ms"] == 5_000
+    assert status["last_candle_at"] is None
+    assert status["orderbook_fresh"] is False
+
+
+def test_stale_trade_data_blocks_readiness_even_if_old_candle_exists():
+    from types import SimpleNamespace
+    from orderflow_system.freyr_service import _market_data_status
+
+    now = 1_800_000_000_000
+    pipeline = SimpleNamespace(
+        _tick_count=4,
+        _last_tick_timestamp_ms=now - 181_000,
+        orderbook_tracker=SimpleNamespace(latest_snapshot=None),
+    )
+    candle = SimpleNamespace(timestamp_ms=now - 1_000)
+    engine = SimpleNamespace(
+        pipelines={"XAUUSDT": pipeline},
+        _last_candles={"XAUUSDT": candle},
+    )
+
+    status = _market_data_status(engine, now_ms=now)
+    assert status["trade_fresh"] is False
+    assert status["candle_age_ms"] == 1_000
+
+
+def test_normal_mode_requires_binance_and_fresh_trade_and_book():
+    from orderflow_system.freyr_service import _operating_mode
+
+    healthy = {"trade_fresh": True, "orderbook_fresh": True}
+    degraded = {"trade_fresh": True, "orderbook_fresh": False}
+    assert _operating_mode(DataSource.BINANCE, healthy) == "normal"
+    assert _operating_mode(DataSource.BINANCE, degraded) == "degraded"
+    assert _operating_mode(DataSource.HYPERLIQUID, healthy) == "degraded"
