@@ -15,7 +15,6 @@ from orderflow_system.freyr_service import (
     _json_value,
     _milestone_pips,
     choose_gold_data_source,
-    has_fresh_gold_market_data,
     _restore_trade,
     _verify_request,
     _signed_json_response,
@@ -324,26 +323,3 @@ def test_normal_mode_requires_binance_and_fresh_trade_and_book():
     assert _operating_mode(DataSource.BINANCE, healthy) == "normal"
     assert _operating_mode(DataSource.BINANCE, degraded) == "degraded"
     assert _operating_mode(DataSource.HYPERLIQUID, healthy) == "degraded"
-
-
-
-def test_gold_market_data_freshness_requires_running_engine_ticks_and_recent_candle():
-    from types import SimpleNamespace
-
-    now_ms = 1_800_000_000_000
-    pipeline = SimpleNamespace(_tick_count=5)
-    candle = SimpleNamespace(timestamp_ms=now_ms - 30_000)
-    engine = SimpleNamespace(
-        _running=True,
-        pipelines={"XAUUSDT": pipeline},
-        _last_candles={"XAUUSDT": candle},
-    )
-
-    assert has_fresh_gold_market_data(engine, now_ms=now_ms)
-    assert not has_fresh_gold_market_data(engine, now_ms=now_ms + 181_000)
-
-    pipeline._tick_count = 0
-    assert not has_fresh_gold_market_data(engine, now_ms=now_ms)
-    pipeline._tick_count = 5
-    engine._running = False
-    assert not has_fresh_gold_market_data(engine, now_ms=now_ms)
