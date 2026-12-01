@@ -753,7 +753,8 @@ async def monitor_feed_failover(app: FastAPI, store: FreyrEventStore) -> None:
             candidate_task = asyncio.create_task(
                 candidate.start(), name="modflow-gold-binance-recovery-probe"
             )
-            await asyncio.sleep(20.0)
+            # A fresh one-minute candle may take up to 60 seconds to close after startup.
+            await asyncio.sleep(75.0)
             if candidate_task.done():
                 try:
                     candidate_task.result()
