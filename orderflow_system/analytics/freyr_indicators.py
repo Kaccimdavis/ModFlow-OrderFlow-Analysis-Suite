@@ -74,7 +74,7 @@ def historical_heatmap(snapshots: Iterable[dict[str, Any]], max_age_ms: int,
         try:
             timestamp = int(snapshot["timestamp_ms"])
             bids, asks = snapshot["bids"], snapshot["asks"]
-            if timestamp <= 0 or now_ms - timestamp > max_age_ms:
+            if timestamp <= 0 or timestamp > now_ms or now_ms - timestamp > max_age_ms:
                 continue
             if not isinstance(bids, list) or not isinstance(asks, list):
                 continue
