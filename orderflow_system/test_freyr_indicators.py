@@ -33,8 +33,8 @@ def test_trade_footprint_aggregates_real_aggressor_side_by_price():
     assert result["quality"] == "actual"
     assert result["trades"] == 3
     assert result["levels"] == [
-        {"price": 2000.0, "buy_volume": 2.0, "sell_volume": 3.0,
-         "delta": -1.0, "total_volume": 5.0}
+        {"price": 2000.0, "buy_volume": 2.0, "sell_volume": 4.0,
+         "delta": -2.0, "total_volume": 6.0}
     ]
 
 
@@ -63,6 +63,8 @@ def test_candle_profile_returns_estimated_poc_and_value_area():
     assert result["poc"] is not None
     assert result["val"] <= result["poc"] <= result["vah"]
     assert result["total_volume"] == pytest.approx(30)
+    assert "hvn" in result and "lvn" in result
+    assert max(level["price"] for level in result["levels"]) >= 100.3
 
 
 @pytest.mark.parametrize("tick_size", [0, -1, float("nan")])
@@ -71,3 +73,9 @@ def test_indicators_reject_invalid_tick_size(tick_size):
         trade_footprint([], tick_size)
     with pytest.raises(ValueError):
         candle_volume_profile([], tick_size)
+
+
+def test_candle_profile_does_not_truncate_wide_candle_high():
+    result = candle_volume_profile([candle(1, 100, 200, 150, 10)], 0.1)
+    assert max(level["price"] for level in result["levels"]) == pytest.approx(200)
+    assert result["bin_size"] > 0.1
