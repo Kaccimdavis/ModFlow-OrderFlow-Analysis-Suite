@@ -995,7 +995,10 @@ class OrderflowSystem:
                 signal=signal,
                 bias=bias,
                 current_price=pipeline.current_price,
-                recent_candles=pipeline.candle_builder.get_recent_candles(5),
+                # Twenty closed M1 bars provide enough context for a 14-bar ATR
+                # and a recent swing reference without changing signal detection.
+                recent_candles=pipeline.candle_builder.get_recent_candles(20),
+                tick_size=float(getattr(pipeline.config, "tick_size", 0.0) or 0.0),
             )
 
             if agg:
