@@ -104,7 +104,7 @@ def test_trade_vwap_uses_actual_execution_prices_and_sizes():
 
 def test_trade_volume_profile_uses_actual_trade_at_price_and_calculates_nodes():
     result = trade_volume_profile([
-        {"price": 100.01, "size": 10.0},
+        {"price": 100.01, "size": 8.0},
         {"price": 100.11, "size": 3.0},
         {"price": 100.21, "size": 1.0},
     ], 0.1)
@@ -115,4 +115,4 @@ def test_trade_volume_profile_uses_actual_trade_at_price_and_calculates_nodes():
     assert result["vah"] == pytest.approx(100.1)
     assert result["hvn"] == [100.0]
     assert result["lvn"] == [100.2]
-    assert result["total_volume"] == pytest.approx(14.0)
+    assert result["total_volume"] == pytest.approx(12.0)
