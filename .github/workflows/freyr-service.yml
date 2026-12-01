@@ -45,12 +45,12 @@ jobs:
           python -m pip install -e . --no-deps
 
       - name: Test hosted ModFlow API, replay protection, outbox and trade exits
-        run: python -m pytest test_freyr_service.py orderflow_system/test_trade_price_exits.py orderflow_system/test_hyperliquid_feed.py orderflow_system/test_source_orderflow.py orderflow_system/test_source_switch.py orderflow_system/test_broker_time.py orderflow_system/test_delta_confluences.py orderflow_system/test_delta_study.py orderflow_system/test_signal_bounds.py -q
+        run: python -m pytest test_freyr_service.py orderflow_system/test_freyr_trade_levels.py orderflow_system/test_trade_price_exits.py orderflow_system/test_hyperliquid_feed.py orderflow_system/test_source_orderflow.py orderflow_system/test_source_switch.py orderflow_system/test_broker_time.py orderflow_system/test_delta_confluences.py orderflow_system/test_delta_study.py orderflow_system/test_signal_bounds.py -q
 
       - name: Lint modified service and engine files
         run: |
           python -m pip install "ruff==0.16.7"
-          ruff check orderflow_system/freyr_service.py orderflow_system/main.py orderflow_system/signals/aggregator.py orderflow_system/test_trade_price_exits.py test_freyr_service.py
+          ruff check orderflow_system/freyr_service.py orderflow_system/main.py orderflow_system/signals/aggregator.py orderflow_system/test_freyr_trade_levels.py orderflow_system/test_trade_price_exits.py test_freyr_service.py
 
       - name: Build the production ModFlow service image
         run: docker build --file Dockerfile.freyr --tag modflow-freyr-service:test .
