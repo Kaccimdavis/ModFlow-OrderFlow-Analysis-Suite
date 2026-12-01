@@ -536,6 +536,9 @@ class BinanceFeed:
             return wanted
         for entry in info.get("symbols", []) or []:
             sym = str(entry.get("symbol") or "").upper()
-            if sym in wanted and str(entry.get("contractType")) in ("PERPETUAL", "CURRENT_QUARTER", "NEXT_QUARTER"):
+            contract_type = str(entry.get("contractType") or "")
+            if sym in wanted and contract_type in (
+                "PERPETUAL", "CURRENT_QUARTER", "NEXT_QUARTER", "TRADIFI_PERPETUAL"
+            ):
                 wanted[sym] = str(entry.get("status")) == "TRADING"
         return wanted
