@@ -4,6 +4,7 @@ import pytest
 
 from orderflow_system.analytics.freyr_indicators import (
     candle_vwap, candle_volume_profile, historical_heatmap, trade_footprint,
+    trade_vwap, trade_volume_profile,
 )
 
 
@@ -88,3 +89,30 @@ def test_heatmap_rejects_future_dated_snapshots():
     ], max_age_ms=1_000, now_ms=10_000)
     assert result["count"] == 1
     assert result["quality"] == "unavailable"
+
+
+def test_trade_vwap_uses_actual_execution_prices_and_sizes():
+    result = trade_vwap([
+        {"timestamp_ms": 1000, "price": 100.0, "size": 2.0},
+        {"timestamp_ms": 2000, "price": 102.0, "size": 1.0},
+    ])
+    assert result["quality"] == "actual"
+    assert result["value"] == pytest.approx(100.6666666667)
+    assert result["trades"] == 2
+    assert result["method"] == "live_trade_execution_price"
+
+
+def test_trade_volume_profile_uses_actual_trade_at_price_and_calculates_nodes():
+    result = trade_volume_profile([
+        {"price": 100.01, "size": 10.0},
+        {"price": 100.11, "size": 3.0},
+        {"price": 100.21, "size": 1.0},
+    ], 0.1)
+    assert result["quality"] == "actual"
+    assert result["method"] == "live_trade_at_price"
+    assert result["poc"] == pytest.approx(100.0)
+    assert result["val"] == pytest.approx(100.0)
+    assert result["vah"] == pytest.approx(100.1)
+    assert result["hvn"] == [100.0]
+    assert result["lvn"] == [100.2]
+    assert result["total_volume"] == pytest.approx(14.0)
