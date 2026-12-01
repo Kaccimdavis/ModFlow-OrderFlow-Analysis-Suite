@@ -46,8 +46,8 @@ jobs:
           python -m pip install -r requirements.freyr.txt
           python -m pip install -e . --no-deps
 
-      - name: Test hosted ModFlow API, replay protection, outbox and trade exits
-        run: python -m pytest test_freyr_service.py orderflow_system/test_freyr_indicators.py orderflow_system/test_freyr_trade_levels.py orderflow_system/test_trade_price_exits.py orderflow_system/test_hyperliquid_feed.py orderflow_system/test_source_orderflow.py orderflow_system/test_source_switch.py orderflow_system/test_broker_time.py orderflow_system/test_delta_confluences.py orderflow_system/test_delta_study.py orderflow_system/test_signal_bounds.py -q
+      - name: Full Python suite including hosted ModFlow API, indicators, replay protection, outbox and trade exits
+        run: python -m pytest test_freyr_service.py orderflow_system -q
 
       - name: Lint modified service and engine files
         run: |
