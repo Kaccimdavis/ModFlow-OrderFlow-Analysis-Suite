@@ -31,6 +31,10 @@ from orderflow_system.config.settings import DataSource, get_gold_config
 from orderflow_system.data.binance_feed import BinanceFeed
 from orderflow_system.data.models import Candle
 from orderflow_system.main import OrderflowSystem
+from orderflow_system.analytics.freyr_indicators import (
+    candle_vwap, candle_volume_profile, historical_heatmap, trade_footprint,
+    trade_vwap, trade_volume_profile,
+)
 
 SIGNATURE_WINDOW_SECONDS = 60
 MAX_SIGNAL_ROWS = 100
@@ -258,6 +262,12 @@ class FreyrEventStore:
             "CREATE TABLE IF NOT EXISTS freyr_nonces ("
             "nonce TEXT PRIMARY KEY, created_at_s INTEGER NOT NULL)"
         )
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS freyr_orderbook_history ("
+            "symbol TEXT NOT NULL, timestamp_ms INTEGER NOT NULL, stale INTEGER NOT NULL, "
+            "payload TEXT NOT NULL, PRIMARY KEY(symbol, timestamp_ms))"
+        )
+        self._db.execute("CREATE INDEX IF NOT EXISTS idx_freyr_orderbook_history_time ON freyr_orderbook_history(symbol, timestamp_ms)")
         self._db.commit()
 
     def claim_nonce(self, nonce: str, now_seconds: int | None = None) -> bool:
@@ -423,6 +433,49 @@ class FreyrEventStore:
                 self.healthy = False
                 raise
 
+    def append_orderbook(self, symbol: str, snapshot: dict[str, Any]) -> None:
+        timestamp_ms = int(snapshot.get("timestamp_ms") or 0)
+        if timestamp_ms <= 0:
+            return
+        stale = bool(snapshot.get("stale", True))
+        payload = json.dumps({"bids": snapshot.get("bids", []), "asks": snapshot.get("asks", [])}, separators=(",", ":"), allow_nan=False)
+        cutoff = int(time.time() * 1000) - 30 * 60_000
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                self._db.execute(
+                    "INSERT OR REPLACE INTO freyr_orderbook_history(symbol, timestamp_ms, stale, payload) VALUES (?, ?, ?, ?)",
+                    (symbol, timestamp_ms, int(stale), payload),
+                )
+                self._db.execute("DELETE FROM freyr_orderbook_history WHERE symbol = ? AND timestamp_ms < ?", (symbol, cutoff))
+                self._db.execute(
+                    "DELETE FROM freyr_orderbook_history WHERE symbol = ? AND timestamp_ms NOT IN "
+                    "(SELECT timestamp_ms FROM freyr_orderbook_history WHERE symbol = ? ORDER BY timestamp_ms DESC LIMIT 1800)",
+                    (symbol, symbol),
+                )
+                self._db.commit()
+                self.healthy = True
+            except Exception:
+                self._db.rollback()
+                self.healthy = False
+                raise
+
+    async def append_orderbook_async(self, symbol: str, snapshot: dict[str, Any]) -> None:
+        await asyncio.to_thread(self.append_orderbook, symbol, snapshot)
+
+    def recent_orderbooks(self, symbol: str, limit: int = 1800) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT timestamp_ms, stale, payload FROM freyr_orderbook_history "
+                "WHERE symbol = ? ORDER BY timestamp_ms DESC LIMIT ?",
+                (symbol, max(1, min(int(limit), 1800))),
+            ).fetchall()
+        result = []
+        for timestamp_ms, stale, raw in reversed(rows):
+            depth = json.loads(raw)
+            result.append({"timestamp_ms": int(timestamp_ms), "stale": bool(stale), **depth})
+        return result
+
     def close(self) -> None:
         with self._lock:
             self._db.close()
@@ -486,6 +539,7 @@ def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSy
         await store.append_async(symbol, aggregate, trade)
 
     engine._on_aggregated_signal = persist_aggregate
+    engine._persist_orderbook = store.append_orderbook_async
     return engine
 
 
@@ -854,6 +908,32 @@ async def analysis_market_data(
     book_age_ms = max(0, int(time.time() * 1000) - int(book.timestamp_ms)) if book else None
     live_book = book if book is not None and not book.stale and book_age_ms is not None and book_age_ms <= 60_000 else None
 
+    now_ms = int(time.time() * 1000)
+    tick_size = float(getattr(pipeline.config, "tick_size", 0.1) or 0.1)
+    recent_ticks = engine.recent_ticks("XAUUSDT", 500)
+    trade_rows = [{
+        "timestamp_ms": int(tick.timestamp_ms),
+        "price": float(tick.price),
+        "size": float(tick.size),
+        "side": getattr(tick.side, "value", str(tick.side)),
+    } for tick in recent_ticks]
+    footprint = trade_footprint(trade_rows, tick_size)
+    execution_vwap = trade_vwap(trade_rows)
+    vwap = execution_vwap if execution_vwap["quality"] == "actual" else candle_vwap(candles)
+    execution_profile = trade_volume_profile(trade_rows, tick_size)
+    volume_profile = execution_profile if execution_profile["quality"] == "actual" else candle_volume_profile(candles, tick_size)
+    # Use only retained, timestamped, non-stale L2 snapshots. The engine
+    # bounds this to 1,800 snapshots (~30 minutes at 1 Hz).
+    raw_book_history = store.recent_orderbooks("XAUUSDT", 1800)
+    heatmap_rows = [{
+        "timestamp_ms": row["timestamp_ms"],
+        "bids": row["bids"],
+        "asks": row["asks"],
+    } for row in raw_book_history if not row.get("stale", True)]
+    heatmap = historical_heatmap(heatmap_rows, max_age_ms=1_800_000, now_ms=now_ms)
+    heatmap["source"] = request.app.state.market_source
+    heatmap["retention"] = "persistent SQLite on Render /data disk; latest 1,800 snapshots or 30 minutes"
+    heatmap["stale_snapshots_excluded"] = sum(1 for row in raw_book_history if row.get("stale", True))
     return _signed_json_response({
         "ok": True,
         "engine": "modflow",
@@ -868,7 +948,13 @@ async def analysis_market_data(
             "low": float(candle.low), "close": float(candle.close), "volume": float(candle.volume),
             "buy_volume": float(candle.buy_volume), "sell_volume": float(candle.sell_volume),
         } for candle in candles],
+        "indicators": {
+            "vwap": vwap,
+            "footprint": footprint,
+            "liquidity_heatmap": heatmap,
+            "volume_profile": volume_profile,
+        },
         "orderbook": _json_value(live_book) if live_book is not None else None,
         "orderbook_age_ms": book_age_ms if live_book is not None else None,
-        "generated_at": int(time.time() * 1000),
+        "generated_at": now_ms,
     }, x_freyr_timestamp, x_freyr_nonce, path=path)
