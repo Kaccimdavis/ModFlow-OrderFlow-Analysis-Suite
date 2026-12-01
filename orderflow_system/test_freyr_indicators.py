@@ -79,3 +79,12 @@ def test_candle_profile_does_not_truncate_wide_candle_high():
     result = candle_volume_profile([candle(1, 100, 200, 150, 10)], 0.1)
     assert max(level["price"] for level in result["levels"]) == pytest.approx(200)
     assert result["bin_size"] > 0.1
+
+
+def test_heatmap_rejects_future_dated_snapshots():
+    result = historical_heatmap([
+        {"timestamp_ms": 9_900, "bids": [[1, 2]], "asks": [[2, 3]]},
+        {"timestamp_ms": 10_001, "bids": [[1, 99]], "asks": [[2, 99]]},
+    ], max_age_ms=1_000, now_ms=10_000)
+    assert result["count"] == 1
+    assert result["quality"] == "unavailable"
