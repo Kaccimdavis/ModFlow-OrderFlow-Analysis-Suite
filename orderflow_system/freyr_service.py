@@ -34,13 +34,13 @@ from orderflow_system.main import OrderflowSystem
 
 SIGNATURE_WINDOW_SECONDS = 60
 MAX_SIGNAL_ROWS = 100
-ANALYSIS_CANDLE_HISTORY = 5000  # Enough for 15 complete 4H candles from 1m data.
+ANALYSIS_CANDLE_HISTORY = 8000  # More than 30 complete 4H candles from verified 1m data.
 
 logger = logging.getLogger(__name__)
 
 
-ANALYSIS_CANDLE_HISTORY = 5000
-ANALYSIS_MIN_HISTORY = 3840  # 16 x 4H bars, allowing for partial edge buckets.
+ANALYSIS_CANDLE_HISTORY = 8000
+ANALYSIS_MIN_HISTORY = 7200  # 30 x 4H bars; never lower the analysis requirement to hide missing history.
 ANALYSIS_INTERVAL_MS = 60_000
 BINANCE_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -111,16 +111,23 @@ def _fetch_binance_analysis_history(start_ms: int, end_ms: int) -> list[Candle]:
 
 
 def _fetch_hyperliquid_analysis_history(start_ms: int, end_ms: int) -> list[Candle]:
-    payload = json.dumps({"type": "candleSnapshot", "req": {"coin": "xyz:GOLD", "interval": "1m",
-                                                             "startTime": start_ms, "endTime": end_ms}}).encode()
-    request = urllib.request.Request(HYPERLIQUID_INFO_URL, data=payload,
-                                     headers={"Content-Type": "application/json", "User-Agent": "Freyr-ModFlow/1.0"})
-    with urllib.request.urlopen(request, timeout=12) as response:
-        rows = json.loads(response.read().decode("utf-8"))
-    if not isinstance(rows, list):
-        raise ValueError("Hyperliquid returned an invalid candle history payload")
-    candles = _parse_hyperliquid_analysis_candles(rows)
-    candles = [c for c in candles if c.timestamp_ms + ANALYSIS_INTERVAL_MS <= end_ms]
+    """Fetch the full review window in bounded pages; one candleSnapshot call is not enough."""
+    candles: list[Candle] = []
+    page_ms = 1000 * ANALYSIS_INTERVAL_MS
+    cursor = start_ms
+    while cursor < end_ms and len(candles) < ANALYSIS_CANDLE_HISTORY:
+        page_end = min(cursor + page_ms, end_ms)
+        payload = json.dumps({"type": "candleSnapshot", "req": {"coin": "xyz:GOLD", "interval": "1m",
+                                                                 "startTime": cursor, "endTime": page_end}}).encode()
+        request = urllib.request.Request(HYPERLIQUID_INFO_URL, data=payload,
+                                         headers={"Content-Type": "application/json", "User-Agent": "Freyr-ModFlow/1.0"})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            rows = json.loads(response.read().decode("utf-8"))
+        if not isinstance(rows, list):
+            raise ValueError("Hyperliquid returned an invalid candle history payload")
+        candles.extend(c for c in _parse_hyperliquid_analysis_candles(rows)
+                       if cursor <= c.timestamp_ms and c.timestamp_ms + ANALYSIS_INTERVAL_MS <= end_ms)
+        cursor = page_end
     return sorted({c.timestamp_ms: c for c in candles}.values(), key=lambda c: c.timestamp_ms)[-ANALYSIS_CANDLE_HISTORY:]
 
 
@@ -440,6 +447,11 @@ def _restore_trade(raw: dict[str, Any]):
 
 def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSystem:
     engine = OrderflowSystem(instruments=[get_gold_config()], data_source=source)
+    # The generic desktop builder keeps 5,000 candles. The hosted analysis API needs
+    # 8,000 one-minute bars to verify 30 completed 4H candles without weakening validation.
+    pipeline = engine.pipelines.get("XAUUSDT")
+    if pipeline is not None:
+        pipeline.candle_builder._max_history = max(pipeline.candle_builder._max_history, ANALYSIS_CANDLE_HISTORY)
     engine.aggregator.min_composite_score = 70.0
     saved_trade = store.load_trade("XAUUSDT")
     if saved_trade:
