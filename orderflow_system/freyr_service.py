@@ -917,7 +917,7 @@ async def analysis_market_data(
     } for tick in recent_ticks], tick_size)
     # Use only retained, timestamped, non-stale L2 snapshots. The engine
     # bounds this to 1,800 snapshots (~30 minutes at 1 Hz).
-    raw_book_history = engine.recent_orderbooks("XAUUSDT", 1800)
+    raw_book_history = store.recent_orderbooks("XAUUSDT", 1800)
     heatmap_rows = [{
         "timestamp_ms": row["timestamp_ms"],
         "bids": row["bids"],
@@ -925,7 +925,7 @@ async def analysis_market_data(
     } for row in raw_book_history if not row.get("stale", True)]
     heatmap = historical_heatmap(heatmap_rows, max_age_ms=1_800_000, now_ms=now_ms)
     heatmap["source"] = request.app.state.market_source
-    heatmap["retention"] = "in-memory; latest 1,800 snapshots; resets on service restart"
+    heatmap["retention"] = "persistent SQLite on Render /data disk; latest 1,800 snapshots or 30 minutes"
     heatmap["stale_snapshots_excluded"] = sum(1 for row in raw_book_history if row.get("stale", True))
     return _signed_json_response({
         "ok": True,
