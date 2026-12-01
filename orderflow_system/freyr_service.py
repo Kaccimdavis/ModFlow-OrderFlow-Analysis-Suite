@@ -672,107 +672,76 @@ async def dispatch_freyr_events(store: FreyrEventStore) -> None:
             retry_delay = min(retry_delay * 2.0, 60.0)
 
 
-def has_fresh_gold_market_data(engine: Any, now_ms: int | None = None) -> bool:
-    """Require observed live ticks and a recent completed gold candle."""
-    pipeline = engine.pipelines.get("XAUUSDT")
-    latest = engine._last_candles.get("XAUUSDT")
-    observed_ms = int(latest.timestamp_ms) if latest else 0
-    current_ms = int(now_ms if now_ms is not None else time.time() * 1000)
-    age_ms = current_ms - observed_ms if observed_ms else None
-    return bool(
-        engine._running
-        and pipeline is not None
-        and pipeline._tick_count > 0
-        and age_ms is not None
-        and 0 <= age_ms <= 180_000
-    )
-
-
 async def monitor_feed_failover(app: FastAPI, store: FreyrEventStore) -> None:
-    """Fail over after 60s of stale Binance data and safely recover after live validation."""
+    """Fail over on stale Binance live trades and restore primary only after live validation."""
     stale_checks = 0
     while True:
         try:
             await asyncio.sleep(15.0)
-            current: OrderflowSystem = app.state.engine
+            engine: OrderflowSystem = app.state.engine
+            market = _market_data_status(engine)
 
             if app.state.data_source == DataSource.BINANCE:
-                if has_fresh_gold_market_data(current):
-                    stale_checks = 0
-                    continue
-                stale_checks += 1
+                fresh = bool(engine._running and market["trade_fresh"])
+                stale_checks = 0 if fresh else stale_checks + 1
                 if stale_checks < 4:
                     continue
-
-                logger.warning("Binance XAUUSDT feed stale for 60 seconds; switching to Hyperliquid xyz:GOLD")
-                try:
-                    await current.stop()
-                except Exception:
-                    logger.exception("Failed to stop stale Binance ModFlow engine")
-                old_task = app.state.engine_task
-                if not old_task.done():
-                    old_task.cancel()
-                await asyncio.gather(old_task, return_exceptions=True)
-
-                fallback = build_gold_engine(DataSource.HYPERLIQUID, store)
-                fallback_task = asyncio.create_task(
-                    fallback.start(), name="modflow-gold-hyperliquid-fallback"
+                logger.warning(
+                    "Binance XAUUSDT live trades stale for 60 seconds; switching to Hyperliquid xyz:GOLD"
                 )
-                app.state.engine = fallback
-                app.state.data_source = DataSource.HYPERLIQUID
-                app.state.market_source = "Hyperliquid xyz:GOLD"
-                app.state.engine_task = fallback_task
-                logger.warning("ModFlow entered degraded mode; Hyperliquid is active and publication remains freshness-gated")
+                await _switch_gold_engine(
+                    app, store, DataSource.HYPERLIQUID,
+                    "Binance live trade feed was stale for at least 60 seconds.",
+                )
                 stale_checks = 0
+                app.state.primary_recovery_checks = 0
+                app.state.next_primary_probe_ms = int(time.time() * 1000) + 60_000
                 continue
 
-            # Degraded mode: probe for Binance every 60 seconds, then validate actual
-            # live ticks before switching. Symbol-list availability alone is not enough.
-            await asyncio.sleep(45.0)
-            try:
-                availability = await asyncio.to_thread(
-                    BinanceFeed.validate_symbols, ["XAUUSDT"]
-                )
-            except Exception:
+            # Keep Hyperliquid running while Binance is probed once per minute.
+            now_ms = int(time.time() * 1000)
+            if now_ms < int(getattr(app.state, "next_primary_probe_ms", 0) or 0):
+                continue
+            app.state.next_primary_probe_ms = now_ms + 60_000
+            recovered = await probe_gold_data_source()
+            if recovered != DataSource.BINANCE:
+                app.state.primary_recovery_checks = 0
                 logger.info("Binance recovery probe failed; retaining Hyperliquid degraded mode")
                 continue
-            if not availability.get("XAUUSDT", False):
-                app.state.primary_recovery_checks = 0
-                continue
+
             app.state.primary_recovery_checks = int(
                 getattr(app.state, "primary_recovery_checks", 0)
             ) + 1
             if app.state.primary_recovery_checks < 3:
                 logger.info(
-                    "Binance recovery probe %s/3 passed; retaining Hyperliquid until three consecutive checks pass",
+                    "Binance recovery probe %s/3 passed; retaining Hyperliquid",
                     app.state.primary_recovery_checks,
                 )
                 continue
 
+            # A symbol-list response is not proof of a working stream. Start a candidate
+            # engine and require fresh observed trade timestamps before touching fallback.
             candidate = build_gold_engine(DataSource.BINANCE, store)
             candidate_task = asyncio.create_task(
-                candidate.start(), name="modflow-gold-binance-recovery-probe"
+                candidate.start(), name="modflow-gold-binance-recovery-candidate"
             )
-            # A fresh one-minute candle may take up to 60 seconds to close after startup.
-            await asyncio.sleep(75.0)
-            if candidate_task.done():
-                try:
-                    candidate_task.result()
-                except Exception:
-                    logger.exception("Binance recovery candidate stopped during validation")
-            if not has_fresh_gold_market_data(candidate):
+            await asyncio.sleep(20.0)
+            candidate_market = _market_data_status(candidate)
+            if not candidate._running or not candidate_market["trade_fresh"]:
                 try:
                     await candidate.stop()
                 except Exception:
-                    logger.exception("Failed to stop unhealthy Binance recovery candidate")
+                    logger.exception("Failed to stop Binance recovery candidate")
                 if not candidate_task.done():
                     candidate_task.cancel()
                 await asyncio.gather(candidate_task, return_exceptions=True)
-                logger.info("Binance symbol is listed but live data did not pass validation; retaining Hyperliquid")
+                app.state.primary_recovery_checks = 0
+                logger.warning(
+                    "Binance symbol probe passed but live trade stream failed freshness validation; keeping Hyperliquid"
+                )
                 continue
 
-            # Candidate has fresh live ticks and a recent candle. Only now replace the
-            # working fallback engine, so a failed recovery attempt cannot interrupt it.
+            # The candidate has live trades. Only now replace the active fallback engine.
             fallback = app.state.engine
             fallback_task = app.state.engine_task
             try:
@@ -786,16 +755,20 @@ async def monitor_feed_failover(app: FastAPI, store: FreyrEventStore) -> None:
             app.state.engine = candidate
             app.state.data_source = DataSource.BINANCE
             app.state.market_source = "Binance USDⓈ-M XAUUSDT"
+            app.state.degraded_reason = ""
             app.state.engine_task = candidate_task
             app.state.primary_recovery_checks = 0
-            logger.info("ModFlow recovered to Binance primary after three probes and live-trade freshness validation")
+            app.state.next_primary_probe_ms = int(time.time() * 1000) + 300_000
+            logger.info(
+                "ModFlow recovered to Binance primary after three probes and fresh live-trade validation; mode=%s",
+                _operating_mode(DataSource.BINANCE, candidate_market),
+            )
 
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("ModFlow feed failover/recovery monitor failed")
             await asyncio.sleep(15.0)
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
