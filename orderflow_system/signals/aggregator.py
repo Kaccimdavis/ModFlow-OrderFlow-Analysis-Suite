@@ -91,6 +91,7 @@ class SignalAggregator:
         bias: Optional[DailyBias],
         current_price: float,
         recent_candles: list[Candle],
+        tick_size: float = 0.0,
     ) -> Optional[AggregatedSignal]:
         """
         Process a new pattern signal against the current bias and trade state.
@@ -110,14 +111,14 @@ class SignalAggregator:
         if active_trade is None or active_trade.phase == TradePhase.CLOSED:
             # No active trade — check for new entry
             return self._check_new_entry(
-                instrument, signal, bias, current_price, now_ms
+                instrument, signal, bias, current_price, recent_candles, now_ms, tick_size
             )
 
         elif active_trade.phase == TradePhase.WATCHING:
             # Watching a qualified level — look for absorption or sweep
             if signal.signal_type == SignalType.ABSORPTION:
                 return self._handle_absorption_at_level(
-                    instrument, signal, bias, active_trade, current_price, now_ms
+                    instrument, signal, bias, active_trade, current_price, recent_candles, now_ms, tick_size
                 )
             elif signal.signal_type == SignalType.SWEEP:
                 # Sweep at watched level — generate alert but don't enter
@@ -192,7 +193,9 @@ class SignalAggregator:
         signal: Signal,
         bias: Optional[DailyBias],
         current_price: float,
+        recent_candles: list[Candle],
         now_ms: int,
+        tick_size: float = 0.0,
     ) -> Optional[AggregatedSignal]:
         """Check if a new signal qualifies for entry at a profile level."""
         if signal.signal_type != SignalType.ABSORPTION:
@@ -224,16 +227,23 @@ class SignalAggregator:
         if score < self.min_composite_score:
             return None
 
-        # Create trade state
+        # Build levels from local structure and volatility. If no valid structural
+        # target exists at >=2R, do not manufacture a trade.
+        levels = self._compute_sl_tp(
+            signal.direction, nearest, bias, current_price, recent_candles, tick_size
+        )
+        if levels is None:
+            logger.info("[%s] Entry skipped: no valid structural SL/TP at minimum 2R", instrument)
+            return None
+        sl, tp = levels
+
+        # Create trade state only after the levels pass validation.
         trade = TradeState(
             instrument=instrument,
             direction=signal.direction,
             qualified_level=nearest.price,
         )
         trade.advance_to_absorption(signal)
-
-        # Compute SL/TP and advance to position
-        sl, tp = self._compute_sl_tp(signal.direction, nearest, bias, current_price)
         trade.advance_to_position(current_price, sl, tp)
         self._active_trades[instrument] = trade
 
@@ -266,7 +276,9 @@ class SignalAggregator:
         bias: Optional[DailyBias],
         trade: TradeState,
         current_price: float,
+        recent_candles: list[Candle],
         now_ms: int,
+        tick_size: float = 0.0,
     ) -> Optional[AggregatedSignal]:
         """Handle absorption signal while watching a level."""
         # Find nearest watched level matching signal direction
@@ -287,18 +299,21 @@ class SignalAggregator:
                 return None
             nearest_level = self._find_qualified_level(bias, trade.qualified_level)
 
-        trade.advance_to_absorption(signal)
-
         score = self._compute_composite_score(signal, nearest_level, bias)
 
         if score < self.min_composite_score:
             return None
 
-        sl, tp = self._compute_sl_tp(
-            signal.direction, nearest_level, bias, current_price
+        levels = self._compute_sl_tp(
+            signal.direction, nearest_level, bias, current_price, recent_candles, tick_size
         )
+        if levels is None:
+            logger.info("[%s] Watched entry skipped: no valid structural SL/TP at minimum 2R", instrument)
+            return None
+        sl, tp = levels
 
-        # Advance to position with SL/TP
+        # Do not mutate the watched trade until all price levels pass validation.
+        trade.advance_to_absorption(signal)
         trade.advance_to_position(current_price, sl, tp)
 
         agg = AggregatedSignal(
@@ -502,27 +517,98 @@ class SignalAggregator:
         level: Optional[QualifiedLevel],
         bias: Optional[DailyBias],
         current_price: float,
-    ) -> tuple[float, float]:
-        """Compute suggested stop loss and take profit."""
-        if bias is None:
-            # Default: 0.3% SL, 0.6% TP
-            if direction == Side.BUY:
-                return current_price * 0.997, current_price * 1.006
-            else:
-                return current_price * 1.003, current_price * 0.994
+        recent_candles: list[Candle],
+        tick_size: float = 0.0,
+    ) -> Optional[tuple[float, float]]:
+        """Build structure/ATR-based levels and require a real target at >=2R.
+
+        The old calculation always used VAH/VAL as the target, even when price had
+        already crossed that level. It also used the full value-area width for SL
+        without checking local volatility. That produced tiny or inverted trades.
+        """
+        if (
+            direction not in (Side.BUY, Side.SELL)
+            or not math.isfinite(current_price)
+            or current_price <= 0
+            or bias is None
+            or len(recent_candles) < 14
+        ):
+            return None
+
+        candles = recent_candles[-20:]
+        if any(
+            not all(math.isfinite(v) for v in (c.high, c.low, c.close))
+            or c.low <= 0 or c.high < c.low
+            for c in candles
+        ):
+            return None
+
+        # Wilder-style true-range sample (simple mean of the latest 14 closed bars).
+        true_ranges: list[float] = []
+        for index, candle in enumerate(candles):
+            previous_close = candles[index - 1].close if index else candle.close
+            true_ranges.append(max(
+                candle.high - candle.low,
+                abs(candle.high - previous_close),
+                abs(candle.low - previous_close),
+            ))
+        atr = sum(true_ranges[-14:]) / 14
+        if not math.isfinite(atr) or atr <= 0:
+            return None
+
+        # Recent swing structure is the invalidation reference; ATR adds room for noise.
+        structure = candles[-14:]
+        buffer = max(atr * 0.20, max(0.0, tick_size) * 2, current_price * 1e-6)
+        minimum_risk = max(atr * 1.20, max(0.0, tick_size) * 4)
+        maximum_risk = atr * 3.0
 
         if direction == Side.BUY:
-            # SL below VAL or absorption zone
-            sl = bias.val - (bias.vah - bias.val) * 0.1
-            # TP at POC first, then VAH
-            tp = bias.vah
+            swing_low = min(c.low for c in structure)
+            structural_anchor = min(swing_low, level.price if level else swing_low)
+            sl = min(structural_anchor - buffer, current_price - minimum_risk)
+            risk = current_price - sl
+            target_prices = [
+                bias.vah, bias.poc, bias.merged_vah,
+                *bias.lvn_levels,
+                *(item.price for item in bias.qualified_levels),
+            ]
+            favourable = sorted({
+                float(price) for price in target_prices
+                if price is not None and math.isfinite(float(price)) and float(price) > current_price
+            })
+            candidates = [price for price in favourable if (price - current_price) / risk >= 2.0]
+            tp = candidates[0] if candidates else None
+            valid_order = sl < current_price < (tp or 0)
         else:
-            # SL above VAH
-            sl = bias.vah + (bias.vah - bias.val) * 0.1
-            # TP at POC first, then VAL
-            tp = bias.val
+            swing_high = max(c.high for c in structure)
+            structural_anchor = max(swing_high, level.price if level else swing_high)
+            sl = max(structural_anchor + buffer, current_price + minimum_risk)
+            risk = sl - current_price
+            target_prices = [
+                bias.val, bias.poc, bias.merged_val,
+                *bias.lvn_levels,
+                *(item.price for item in bias.qualified_levels),
+            ]
+            favourable = sorted({
+                float(price) for price in target_prices
+                if price is not None and math.isfinite(float(price)) and float(price) < current_price
+            }, reverse=True)
+            candidates = [price for price in favourable if (current_price - price) / risk >= 2.0]
+            tp = candidates[0] if candidates else None
+            valid_order = (tp or 0) < current_price < sl
 
-        return sl, tp
+        if risk <= 0 or risk > maximum_risk or tp is None or not valid_order:
+            return None
+
+        reward = abs(tp - current_price)
+        rr = reward / risk
+        if not math.isfinite(rr) or rr < 2.0:
+            return None
+
+        # Gold is quoted to cents in the hosted XAUUSDT feed; preserve finer precision
+        # for instruments whose configured tick size is smaller.
+        precision = max(0, min(8, int(round(-math.log10(tick_size))) if tick_size > 0 else 2))
+        return round(sl, precision), round(tp, precision)
 
     def _find_qualified_level(
         self, bias: Optional[DailyBias], price: float
