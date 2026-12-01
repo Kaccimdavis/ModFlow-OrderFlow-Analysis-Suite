@@ -866,9 +866,18 @@ async def analysis_market_data(
         "size": float(tick.size),
         "side": getattr(tick.side, "value", str(tick.side)),
     } for tick in recent_ticks], tick_size)
-    # The live tracker exposes only its latest snapshot. Never turn it into a
-    # historical heatmap: that requires a retained, timestamped L2 time series.
-    heatmap = historical_heatmap([], max_age_ms=60_000, now_ms=now_ms)
+    # Use only retained, timestamped, non-stale L2 snapshots. The engine
+    # bounds this to 1,800 snapshots (~30 minutes at 1 Hz).
+    raw_book_history = engine.recent_orderbooks("XAUUSDT", 1800)
+    heatmap_rows = [{
+        "timestamp_ms": row["timestamp_ms"],
+        "bids": row["bids"],
+        "asks": row["asks"],
+    } for row in raw_book_history if not row.get("stale", True)]
+    heatmap = historical_heatmap(heatmap_rows, max_age_ms=1_800_000, now_ms=now_ms)
+    heatmap["source"] = request.app.state.market_source
+    heatmap["retention"] = "in-memory; latest 1,800 snapshots; resets on service restart"
+    heatmap["stale_snapshots_excluded"] = sum(1 for row in raw_book_history if row.get("stale", True))
     return _signed_json_response({
         "ok": True,
         "engine": "modflow",
