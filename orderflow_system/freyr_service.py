@@ -737,6 +737,16 @@ async def monitor_feed_failover(app: FastAPI, store: FreyrEventStore) -> None:
                 logger.info("Binance recovery probe failed; retaining Hyperliquid degraded mode")
                 continue
             if not availability.get("XAUUSDT", False):
+                app.state.primary_recovery_checks = 0
+                continue
+            app.state.primary_recovery_checks = int(
+                getattr(app.state, "primary_recovery_checks", 0)
+            ) + 1
+            if app.state.primary_recovery_checks < 3:
+                logger.info(
+                    "Binance recovery probe %s/3 passed; retaining Hyperliquid until three consecutive checks pass",
+                    app.state.primary_recovery_checks,
+                )
                 continue
 
             candidate = build_gold_engine(DataSource.BINANCE, store)
@@ -776,7 +786,8 @@ async def monitor_feed_failover(app: FastAPI, store: FreyrEventStore) -> None:
             app.state.data_source = DataSource.BINANCE
             app.state.market_source = "Binance USDⓈ-M XAUUSDT"
             app.state.engine_task = candidate_task
-            logger.info("ModFlow recovered to Binance primary after live-trade freshness validation")
+            app.state.primary_recovery_checks = 0
+            logger.info("ModFlow recovered to Binance primary after three probes and live-trade freshness validation")
 
         except asyncio.CancelledError:
             raise
