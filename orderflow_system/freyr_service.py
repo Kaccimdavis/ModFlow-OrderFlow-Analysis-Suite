@@ -30,7 +30,7 @@ from orderflow_system.config import settings as runtime_settings
 from orderflow_system.config.settings import DataSource, get_gold_config
 from orderflow_system.data.binance_feed import BinanceFeed
 from orderflow_system.data.models import Candle
-from orderflow_system.main import OrderflowSystem
+from orderflow_system.main import OrderflowSystem, _freyr_entry_session_open
 
 SIGNATURE_WINDOW_SECONDS = 60
 MAX_SIGNAL_ROWS = 100
@@ -488,6 +488,92 @@ def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSy
     engine._on_aggregated_signal = persist_aggregate
     return engine
 
+def _market_data_status(engine: OrderflowSystem | None, now_ms: int | None = None) -> dict[str, Any]:
+    """Measure live trade freshness separately from candle-close and order-book freshness."""
+    now = int(now_ms if now_ms is not None else time.time() * 1000)
+    if engine is None:
+        return {
+            "trade_fresh": False, "tick_age_ms": None, "last_tick_at": None,
+            "candle_age_ms": None, "last_candle_at": None,
+            "orderbook_fresh": False, "orderbook_age_ms": None,
+        }
+    pipeline = engine.pipelines.get("XAUUSDT")
+    if pipeline is None:
+        return {
+            "trade_fresh": False, "tick_age_ms": None, "last_tick_at": None,
+            "candle_age_ms": None, "last_candle_at": None,
+            "orderbook_fresh": False, "orderbook_age_ms": None,
+        }
+
+    tick_at = int(getattr(pipeline, "_last_tick_timestamp_ms", 0) or 0)
+    tick_age = now - tick_at if tick_at else None
+    trade_fresh = bool(
+        pipeline._tick_count > 0 and tick_age is not None and 0 <= tick_age <= 180_000
+    )
+
+    candle = engine._last_candles.get("XAUUSDT")
+    candle_at = int(candle.timestamp_ms) if candle is not None else 0
+    candle_age = now - candle_at if candle_at else None
+
+    tracker = getattr(pipeline, "orderbook_tracker", None)
+    book = getattr(tracker, "latest_snapshot", None)
+    book_at = int(getattr(book, "timestamp_ms", 0) or 0) if book is not None else 0
+    book_age = now - book_at if book_at else None
+    orderbook_fresh = bool(
+        book is not None and not getattr(book, "stale", True)
+        and book_age is not None and 0 <= book_age <= 60_000
+    )
+    return {
+        "trade_fresh": trade_fresh,
+        "tick_age_ms": tick_age,
+        "last_tick_at": tick_at or None,
+        "candle_age_ms": candle_age,
+        "last_candle_at": candle_at or None,
+        "orderbook_fresh": orderbook_fresh,
+        "orderbook_age_ms": book_age,
+    }
+
+
+def _operating_mode(source: DataSource, market: dict[str, Any]) -> str:
+    """NORMAL requires primary Binance trades and a fresh L2 book; otherwise operate degraded."""
+    return (
+        "normal"
+        if source == DataSource.BINANCE and market.get("trade_fresh") and market.get("orderbook_fresh")
+        else "degraded"
+    )
+
+
+async def _switch_gold_engine(app: FastAPI, store: FreyrEventStore, source: DataSource, reason: str) -> None:
+    """Replace the single active Gold engine without running two writers against the same stores."""
+    old_engine: OrderflowSystem = app.state.engine
+    old_task: asyncio.Task = app.state.engine_task
+    try:
+        await old_engine.stop()
+    except Exception:
+        logger.exception("Failed to stop the previous ModFlow engine during source switch")
+    if not old_task.done():
+        old_task.cancel()
+    await asyncio.gather(old_task, return_exceptions=True)
+
+    replacement = build_gold_engine(source, store)
+    app.state.engine = replacement
+    app.state.data_source = source
+    app.state.market_source = (
+        "Binance USDⓈ-M XAUUSDT" if source == DataSource.BINANCE else "Hyperliquid xyz:GOLD"
+    )
+    app.state.degraded_reason = "" if source == DataSource.BINANCE else reason
+    app.state.engine_task = asyncio.create_task(
+        replacement.start(),
+        name="modflow-gold-binance-primary" if source == DataSource.BINANCE else "modflow-gold-hyperliquid-fallback",
+    )
+    logger.warning(
+        "Freyr operating mode switched: mode=%s source=%s reason=%s",
+        "normal" if source == DataSource.BINANCE else "degraded",
+        source.value,
+        reason,
+    )
+
+
 
 async def monitor_trade_milestones(app: FastAPI, store: FreyrEventStore) -> None:
     """Emit durable +20-pip gold milestones from ModFlow's live trade state."""
@@ -587,47 +673,61 @@ async def dispatch_freyr_events(store: FreyrEventStore) -> None:
 
 
 async def monitor_feed_failover(app: FastAPI, store: FreyrEventStore) -> None:
-    """Switch from Binance to Hyperliquid after 60 seconds of sustained feed staleness."""
+    """Fail over on stale live trades; periodically verify and restore the Binance primary."""
     stale_checks = 0
     while True:
         try:
             await asyncio.sleep(15.0)
-            if app.state.data_source != DataSource.BINANCE:
+            # Outside the configured London/New York entry sessions, quiet tape is expected.
+            # Keep the selected venue connected and avoid pointless source-switch oscillation.
+            if not _freyr_entry_session_open():
+                stale_checks = 0
+                app.state.primary_recovery_checks = 0
                 continue
+
             engine: OrderflowSystem = app.state.engine
-            pipeline = engine.pipelines.get("XAUUSDT")
-            latest = engine._last_candles.get("XAUUSDT")
-            age_ms = int(time.time() * 1000) - int(latest.timestamp_ms) if latest else None
-            fresh = bool(
-                engine._running and pipeline is not None and pipeline._tick_count > 0
-                and age_ms is not None and 0 <= age_ms <= 180_000
-            )
-            stale_checks = 0 if fresh else stale_checks + 1
-            if stale_checks < 4:
+            market = _market_data_status(engine)
+
+            if app.state.data_source == DataSource.BINANCE:
+                fresh = bool(engine._running and market["trade_fresh"])
+                stale_checks = 0 if fresh else stale_checks + 1
+                if stale_checks < 4:
+                    continue
+                logger.warning("Binance XAUUSDT trade feed stale for 60 seconds; switching to Hyperliquid xyz:GOLD")
+                await _switch_gold_engine(
+                    app, store, DataSource.HYPERLIQUID,
+                    "Binance live trade feed was stale for at least 60 seconds.",
+                )
+                stale_checks = 0
+                app.state.primary_recovery_checks = 0
+                app.state.next_primary_probe_ms = int(time.time() * 1000) + 300_000
                 continue
 
-            logger.warning("Binance XAUUSDT feed stale for 60 seconds; switching to Hyperliquid xyz:GOLD")
-            try:
-                await engine.stop()
-            except Exception:
-                logger.exception("Failed to stop stale Binance ModFlow engine")
-            old_task = app.state.engine_task
-            if not old_task.done():
-                old_task.cancel()
-            await asyncio.gather(old_task, return_exceptions=True)
-
-            fallback = build_gold_engine(DataSource.HYPERLIQUID, store)
-            app.state.engine = fallback
-            app.state.data_source = DataSource.HYPERLIQUID
-            app.state.market_source = "Hyperliquid xyz:GOLD"
-            app.state.engine_task = asyncio.create_task(fallback.start(), name="modflow-gold-hyperliquid-fallback")
-            stale_checks = 0
+            # Hyperliquid is the degraded fallback. Require three successful public Binance
+            # listing probes, one minute apart, before attempting recovery. If the new stream
+            # does not deliver fresh trades, the normal 60-second failover path returns here.
+            now_ms = int(time.time() * 1000)
+            if now_ms < int(getattr(app.state, "next_primary_probe_ms", 0) or 0):
+                continue
+            app.state.next_primary_probe_ms = now_ms + 60_000
+            recovered = await probe_gold_data_source()
+            if recovered == DataSource.BINANCE:
+                app.state.primary_recovery_checks = int(getattr(app.state, "primary_recovery_checks", 0)) + 1
+            else:
+                app.state.primary_recovery_checks = 0
+            if app.state.primary_recovery_checks >= 3:
+                await _switch_gold_engine(
+                    app, store, DataSource.BINANCE,
+                    "Binance XAUUSDT passed three consecutive recovery probes.",
+                )
+                app.state.primary_recovery_checks = 0
+                app.state.next_primary_probe_ms = int(time.time() * 1000) + 300_000
+                stale_checks = 0
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("ModFlow primary-to-fallback feed switch failed")
+            logger.exception("ModFlow feed failover/recovery monitor failed")
             await asyncio.sleep(15.0)
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -643,6 +743,12 @@ async def lifespan(app: FastAPI):
     app.state.engine = engine
     app.state.data_source = source
     app.state.market_source = "Binance USDⓈ-M XAUUSDT" if source == DataSource.BINANCE else "Hyperliquid xyz:GOLD"
+    app.state.degraded_reason = (
+        "" if source == DataSource.BINANCE
+        else "Binance XAUUSDT was unavailable during startup; using Hyperliquid fallback."
+    )
+    app.state.primary_recovery_checks = 0
+    app.state.next_primary_probe_ms = int(time.time() * 1000) + 60_000
     app.state.engine_task = asyncio.create_task(engine.start(), name="modflow-gold-engine")
     app.state.milestone_task = asyncio.create_task(
         monitor_trade_milestones(app, store), name="modflow-gold-milestones"
@@ -683,34 +789,41 @@ app = FastAPI(
 
 
 def _health_snapshot(request: Request) -> tuple[dict[str, Any], bool, bool]:
-    """Separate process liveness from market-data readiness.
-
-    Render's health check must not restart a healthy process merely because the
-    exchange has not printed a trade for three minutes. Trading endpoints remain
-    fail-closed and /ready exposes the stricter market-data condition.
-    """
+    """Separate process liveness from market-data readiness and report operating mode."""
     engine: OrderflowSystem | None = getattr(request.app.state, "engine", None)
     if engine is None:
         return {"ok": False, "live": False, "ready": False, "engine": "stopped"}, False, False
     pipeline = engine.pipelines.get("XAUUSDT")
     if pipeline is None:
-        return {"ok": False, "live": False, "ready": False, "engine": "misconfigured",
-                "symbol": "XAUUSDT"}, False, False
-    latest = engine._last_candles.get("XAUUSDT")
-    observed_ms = int(latest.timestamp_ms) if latest else 0
-    age_ms = max(0, int(time.time() * 1000) - observed_ms) if observed_ms else None
+        return {
+            "ok": False, "live": False, "ready": False, "engine": "misconfigured",
+            "symbol": "XAUUSDT",
+        }, False, False
+
+    market = _market_data_status(engine)
     store: FreyrEventStore = request.app.state.event_store
-    market_data_fresh = bool(
-        pipeline._tick_count > 0 and age_ms is not None and 0 <= age_ms <= 180_000
-    )
     live = bool(engine._running)
-    ready = bool(live and store.healthy and market_data_fresh)
+    ready = bool(live and store.healthy and market["trade_fresh"])
+    mode = _operating_mode(request.app.state.data_source, market)
+    degraded_reason = str(getattr(request.app.state, "degraded_reason", "") or "")
+    if mode == "degraded" and not degraded_reason:
+        if not market["trade_fresh"]:
+            degraded_reason = "Live trade data is stale; signal publication is blocked."
+        elif not market["orderbook_fresh"]:
+            degraded_reason = "Live trade data is available, but the order book is stale or unavailable."
+        else:
+            degraded_reason = "Hyperliquid fallback is active."
     payload = {
         "ok": ready,
         "live": live,
         "ready": ready,
+        "publication_enabled": ready,
+        "operating_mode": mode,
+        "degraded_reason": degraded_reason or None,
         "event_store_healthy": store.healthy,
-        "market_data_fresh": market_data_fresh,
+        "market_data_fresh": market["trade_fresh"],
+        "trade_data_fresh": market["trade_fresh"],
+        "orderbook_fresh": market["orderbook_fresh"],
         "webhook_configured": bool(os.environ.get("FREYR_WEBHOOK_ENABLED", "0") == "1"
                                    and os.environ.get("FREYR_WEBHOOK_URL")
                                    and os.environ.get("FREYR_CRON_SECRET")),
@@ -718,12 +831,14 @@ def _health_snapshot(request: Request) -> tuple[dict[str, Any], bool, bool]:
         "symbol": "XAUUSD",
         "source": request.app.state.market_source,
         "ticks": pipeline._tick_count,
-        "last_candle_at": observed_ms or None,
-        "data_age_ms": age_ms,
+        "last_tick_at": market["last_tick_at"],
+        "trade_data_age_ms": market["tick_age_ms"],
+        "last_candle_at": market["last_candle_at"],
+        "candle_age_ms": market["candle_age_ms"],
+        "orderbook_age_ms": market["orderbook_age_ms"],
         "generated_at": int(time.time() * 1000),
     }
     return payload, live, ready
-
 
 @app.get("/health")
 async def health(request: Request):
@@ -763,11 +878,11 @@ async def signals(
     if engine is None or not engine._running:
         raise HTTPException(status_code=503, detail="ModFlow engine is not running")
     pipeline = engine.pipelines.get("XAUUSDT")
-    latest = engine._last_candles.get("XAUUSDT")
-    observed_ms = int(latest.timestamp_ms) if latest else 0
-    age_ms = max(0, int(time.time() * 1000) - observed_ms) if observed_ms else None
-    if pipeline is None or pipeline._tick_count <= 0 or age_ms is None or age_ms > 180_000:
-        raise HTTPException(status_code=503, detail="Gold market data is unavailable or stale; publication is blocked")
+    market = _market_data_status(engine)
+    observed_ms = market["last_tick_at"] or 0
+    age_ms = market["tick_age_ms"]
+    if pipeline is None or not market["trade_fresh"]:
+        raise HTTPException(status_code=503, detail="Gold live trade data is unavailable or stale; publication is blocked")
 
     if not store.healthy:
         raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy; publication is blocked")
@@ -778,6 +893,9 @@ async def signals(
         "engine": "modflow",
         "symbol": "XAUUSD",
         "source": request.app.state.market_source,
+        "operating_mode": _operating_mode(request.app.state.data_source, market),
+        "publication_enabled": True,
+        "orderbook_fresh": market["orderbook_fresh"],
         "webhook_configured": bool(os.environ.get("FREYR_WEBHOOK_URL") and os.environ.get("FREYR_CRON_SECRET")),
         "observed_at": observed_ms,
         "data_age_ms": age_ms,
@@ -814,11 +932,11 @@ async def analysis_market_data(
     if engine is None or not engine._running:
         raise HTTPException(status_code=503, detail="ModFlow engine is not running")
     pipeline = engine.pipelines.get("XAUUSDT")
-    latest = engine._last_candles.get("XAUUSDT")
-    observed_ms = int(latest.timestamp_ms) if latest else 0
-    age_ms = max(0, int(time.time() * 1000) - observed_ms) if observed_ms else None
-    if pipeline is None or pipeline._tick_count <= 0 or age_ms is None or age_ms > 180_000:
-        raise HTTPException(status_code=503, detail="Gold market data is unavailable or stale")
+    market = _market_data_status(engine)
+    observed_ms = market["last_tick_at"] or 0
+    age_ms = market["tick_age_ms"]
+    if pipeline is None or not market["trade_fresh"]:
+        raise HTTPException(status_code=503, detail="Gold live trade data is unavailable or stale")
     if not store.healthy:
         raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy")
 
@@ -861,6 +979,8 @@ async def analysis_market_data(
         "provider_symbol": "XAUUSDT",
         "timeframe": "1m",
         "source": request.app.state.market_source,
+        "operating_mode": _operating_mode(request.app.state.data_source, market),
+        "orderbook_fresh": market["orderbook_fresh"],
         "observed_at": observed_ms,
         "data_age_ms": age_ms,
         "candles": [{

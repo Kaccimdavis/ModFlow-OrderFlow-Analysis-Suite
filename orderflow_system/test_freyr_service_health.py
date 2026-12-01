@@ -5,12 +5,17 @@ import json
 import time
 from types import SimpleNamespace
 
+from orderflow_system.config.settings import DataSource
 from orderflow_system.freyr_service import health, readiness
 
 
 def _request(*, age_ms: int, running: bool = True, store_healthy: bool = True):
     now_ms = int(time.time() * 1000)
-    pipeline = SimpleNamespace(_tick_count=25)
+    pipeline = SimpleNamespace(
+        _tick_count=25,
+        _last_tick_timestamp_ms=now_ms - age_ms,
+        orderbook_tracker=SimpleNamespace(latest_snapshot=None),
+    )
     engine = SimpleNamespace(
         _running=running,
         pipelines={"XAUUSDT": pipeline},
@@ -18,6 +23,7 @@ def _request(*, age_ms: int, running: bool = True, store_healthy: bool = True):
     )
     app = SimpleNamespace(state=SimpleNamespace(
         engine=engine,
+        data_source=DataSource.BINANCE,
         event_store=SimpleNamespace(healthy=store_healthy),
         market_source="test-source",
     ))

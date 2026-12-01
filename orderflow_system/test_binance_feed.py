@@ -336,6 +336,7 @@ def test_validate_symbols_reads_the_venue_listing(monkeypatch):
         {"symbol": "BTCUSDT", "contractType": "PERPETUAL", "status": "TRADING"},
         {"symbol": "DELISTEDUSDT", "contractType": "PERPETUAL", "status": "SETTLING"},
         {"symbol": "ETHUSDT", "contractType": "CURRENT_QUARTER", "status": "TRADING"},
+        {"symbol": "XAUUSDT", "contractType": "TRADIFI_PERPETUAL", "underlyingType": "COMMODITY", "status": "TRADING"},
     ]}
 
     class Resp:
@@ -352,8 +353,11 @@ def test_validate_symbols_reads_the_venue_listing(monkeypatch):
             return False
 
     monkeypatch.setattr(mod.urllib.request, "urlopen", lambda req, timeout=0: Resp(payload))
-    got = BinanceFeed.validate_symbols(["BTCUSDT", "DELISTEDUSDT", "NOPEUSDT", "ETHUSDT"])
-    assert got == {"BTCUSDT": True, "DELISTEDUSDT": False, "NOPEUSDT": False, "ETHUSDT": True}
+    got = BinanceFeed.validate_symbols(["BTCUSDT", "DELISTEDUSDT", "NOPEUSDT", "ETHUSDT", "XAUUSDT"])
+    assert got == {
+        "BTCUSDT": True, "DELISTEDUSDT": False, "NOPEUSDT": False,
+        "ETHUSDT": True, "XAUUSDT": True,
+    }
 
     def boom(*_a, **_k):
         raise OSError("offline")
