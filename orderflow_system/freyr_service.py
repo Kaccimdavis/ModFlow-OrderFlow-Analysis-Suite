@@ -139,6 +139,30 @@ def fetch_analysis_history(source: DataSource, now_ms: int | None = None) -> lis
     return _fetch_hyperliquid_analysis_history(start_ms, end_ms)
 
 
+def fetch_verified_analysis_history(preferred_source: DataSource) -> tuple[list[Candle], DataSource, list[str]]:
+    """Try the configured source first, then the other verified Gold venue for historical candles."""
+    sources = [preferred_source]
+    alternate = DataSource.HYPERLIQUID if preferred_source == DataSource.BINANCE else DataSource.BINANCE
+    sources.append(alternate)
+    failures: list[str] = []
+    for source in sources:
+        try:
+            candles = fetch_analysis_history(source)
+            if len(candles) >= ANALYSIS_MIN_HISTORY:
+                logger.info(
+                    "Verified screenshot history loaded: source=%s candles=%d",
+                    source.value, len(candles),
+                )
+                return candles, source, failures
+            failures.append(f"{source.value}: returned {len(candles)} closed 1m candles; need {ANALYSIS_MIN_HISTORY}")
+            logger.warning("Insufficient screenshot history from %s: %d/%d candles",
+                           source.value, len(candles), ANALYSIS_MIN_HISTORY)
+        except Exception as exc:  # noqa: BLE001 — try the other public Gold venue
+            failures.append(f"{source.value}: {type(exc).__name__}: {str(exc)[:180]}")
+            logger.warning("Screenshot history fetch failed for %s: %s", source.value, exc)
+    raise RuntimeError("; ".join(failures) or "No Gold history source returned data")
+
+
 def choose_gold_data_source(binance_symbols: dict[str, bool]) -> DataSource:
     """Prefer Binance XAUUSDT; use Hyperliquid xyz:GOLD when Binance does not list it."""
     return DataSource.BINANCE if binance_symbols.get("XAUUSDT", False) else DataSource.HYPERLIQUID
@@ -785,14 +809,24 @@ async def analysis_market_data(
             candles = pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)
             if len(candles) < ANALYSIS_MIN_HISTORY:
                 try:
-                    historical = await asyncio.to_thread(fetch_analysis_history, request.app.state.data_source)
-                    if len(historical) < ANALYSIS_MIN_HISTORY:
-                        raise ValueError(f"Only {len(historical)} historical 1m candles were returned")
-                    pipeline.candle_builder.load_historical_candles(historical)
+                    historical, history_source, source_failures = await asyncio.to_thread(
+                        fetch_verified_analysis_history, request.app.state.data_source
+                    )
+                    loaded = pipeline.candle_builder.load_historical_candles(historical)
                     candles = pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)
+                    logger.info(
+                        "Screenshot history backfill complete: source=%s fetched=%d loaded=%d retained=%d",
+                        history_source.value, len(historical), loaded, len(candles),
+                    )
                 except Exception as exc:
-                    logger.warning("ModFlow screenshot-analysis history backfill unavailable: %s", exc)
-                    raise HTTPException(status_code=503, detail="ModFlow has insufficient verified candle history for the selected chart timeframe") from exc
+                    logger.exception("ModFlow screenshot-analysis history backfill unavailable")
+                    detail = (
+                        "ModFlow could not load the required verified candle history "
+                        f"(preferred_source={request.app.state.data_source.value}; "
+                        f"required={ANALYSIS_MIN_HISTORY} closed 1m candles; "
+                        f"reason={str(exc)[:220]})"
+                    )
+                    raise HTTPException(status_code=503, detail=detail) from exc
     if len(candles) < ANALYSIS_MIN_HISTORY:
         raise HTTPException(status_code=503, detail="ModFlow has insufficient closed candle history")
     book = pipeline.orderbook_tracker.latest_snapshot
