@@ -34,12 +34,10 @@ from orderflow_system.main import OrderflowSystem
 
 SIGNATURE_WINDOW_SECONDS = 60
 MAX_SIGNAL_ROWS = 100
-ANALYSIS_CANDLE_HISTORY = 12000  # Enough calendar history to retain 30 completed 4H bars across weekends and feed gaps.
+ANALYSIS_CANDLE_HISTORY = 12000  # Retain enough calendar history to verify 30 completed 4H bars.
 
 logger = logging.getLogger(__name__)
 
-
-ANALYSIS_CANDLE_HISTORY = 12000
 ANALYSIS_MIN_HISTORY = 7200  # 30 x 4H bars; never lower the analysis requirement to hide missing history.
 ANALYSIS_INTERVAL_MS = 60_000
 BINANCE_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
@@ -684,14 +682,20 @@ app = FastAPI(
 )
 
 
-@app.get("/health")
-async def health(request: Request):
+def _health_snapshot(request: Request) -> tuple[dict[str, Any], bool, bool]:
+    """Separate process liveness from market-data readiness.
+
+    Render's health check must not restart a healthy process merely because the
+    exchange has not printed a trade for three minutes. Trading endpoints remain
+    fail-closed and /ready exposes the stricter market-data condition.
+    """
     engine: OrderflowSystem | None = getattr(request.app.state, "engine", None)
     if engine is None:
-        return JSONResponse({"ok": False, "engine": "stopped"}, status_code=503)
+        return {"ok": False, "live": False, "ready": False, "engine": "stopped"}, False, False
     pipeline = engine.pipelines.get("XAUUSDT")
     if pipeline is None:
-        return JSONResponse({"ok": False, "engine": "misconfigured", "symbol": "XAUUSDT"}, status_code=503)
+        return {"ok": False, "live": False, "ready": False, "engine": "misconfigured",
+                "symbol": "XAUUSDT"}, False, False
     latest = engine._last_candles.get("XAUUSDT")
     observed_ms = int(latest.timestamp_ms) if latest else 0
     age_ms = max(0, int(time.time() * 1000) - observed_ms) if observed_ms else None
@@ -699,14 +703,17 @@ async def health(request: Request):
     market_data_fresh = bool(
         pipeline._tick_count > 0 and age_ms is not None and 0 <= age_ms <= 180_000
     )
-    # A running Python task is not a healthy market-data service. Render and Freyr
-    # must see the same fail-closed readiness condition as /v1/signals.
-    ready = bool(engine._running and store.healthy and market_data_fresh)
+    live = bool(engine._running)
+    ready = bool(live and store.healthy and market_data_fresh)
     payload = {
         "ok": ready,
+        "live": live,
+        "ready": ready,
         "event_store_healthy": store.healthy,
         "market_data_fresh": market_data_fresh,
-        "webhook_configured": bool(os.environ.get("FREYR_WEBHOOK_ENABLED", "0") == "1" and os.environ.get("FREYR_WEBHOOK_URL") and os.environ.get("FREYR_CRON_SECRET")),
+        "webhook_configured": bool(os.environ.get("FREYR_WEBHOOK_ENABLED", "0") == "1"
+                                   and os.environ.get("FREYR_WEBHOOK_URL")
+                                   and os.environ.get("FREYR_CRON_SECRET")),
         "engine": "running" if engine._running else "starting",
         "symbol": "XAUUSD",
         "source": request.app.state.market_source,
@@ -715,6 +722,20 @@ async def health(request: Request):
         "data_age_ms": age_ms,
         "generated_at": int(time.time() * 1000),
     }
+    return payload, live, ready
+
+
+@app.get("/health")
+async def health(request: Request):
+    """Liveness endpoint used by Render; market-data gaps must not restart the process."""
+    payload, live, _ready = _health_snapshot(request)
+    return JSONResponse(payload, status_code=200 if live else 503)
+
+
+@app.get("/ready")
+async def readiness(request: Request):
+    """Strict readiness endpoint; stale/missing market data remains fail-closed."""
+    payload, _live, ready = _health_snapshot(request)
     return JSONResponse(payload, status_code=200 if ready else 503)
 
 
@@ -801,8 +822,8 @@ async def analysis_market_data(
     if not store.healthy:
         raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy")
 
-    # Four screenshot slots include 4H. At 1m resolution, 5,000 closed bars
-    # provide enough history for at least 15 complete 4H candles.
+    # Four screenshot slots include 4H. Keep 12,000 closed 1m bars available,
+    # while requiring at least 7,200 (30 complete 4H bars) before analysis.
     candles = pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)
     if len(candles) < ANALYSIS_MIN_HISTORY:
         async with ANALYSIS_HISTORY_LOCK:
