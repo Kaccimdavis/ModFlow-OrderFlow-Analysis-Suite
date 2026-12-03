@@ -71,6 +71,7 @@ from orderflow_system.patterns.vwap_entry import detect_vwap_entry
 from orderflow_system.atlas.vwap import VWAPStudy
 from orderflow_system.signals.profile_framing import ProfileFramingEngine
 from orderflow_system.signals.aggregator import SignalAggregator
+from orderflow_system.signals.timeframe_alignment import evaluate_timeframe_alignment
 from orderflow_system.alerts.telegram_bot import TelegramAlertBot
 from orderflow_system.dashboard.websocket_manager import WebSocketManager
 from orderflow_system.dashboard.app import app as dashboard_app, set_system, ws_manager
@@ -1026,6 +1027,27 @@ class OrderflowSystem:
         ):
             return
 
+        mtf_alignment = None
+        if (
+            os.environ.get("FREYR_MODFLOW_SESSIONS_ONLY") == "1"
+            and symbol == "XAUUSDT"
+            and signal.signal_type in (SignalType.ABSORPTION, SignalType.VWAP)
+        ):
+            mtf_alignment = evaluate_timeframe_alignment(
+                pipeline.candle_builder.get_recent_candles(52_000)
+            )
+            if (
+                mtf_alignment["aligned_count"] < 3
+                or mtf_alignment["direction"] != signal.direction.value.lower()
+            ):
+                logger.info(
+                    "[%s] Entry candidate held: 1D/4H/1H/15M alignment is %s (%s/4), candidate=%s",
+                    symbol, mtf_alignment["direction"], mtf_alignment["aligned_count"],
+                    signal.direction.value.lower(),
+                )
+                return
+            signal.details["timeframe_alignment"] = mtf_alignment
+
         # Store raw signal
         try:
             await self.db.insert_signal(symbol, signal)
@@ -1052,6 +1074,15 @@ class OrderflowSystem:
             )
 
             if agg:
+                if mtf_alignment is not None:
+                    aligned_labels = ", ".join(
+                        f"{frame.upper()} {reading['direction']}"
+                        for frame, reading in mtf_alignment["timeframes"].items()
+                    )
+                    agg.notes = (
+                        f"{agg.notes} MTF confirmation: {mtf_alignment['aligned_count']}/4 "
+                        f"({aligned_labels})."
+                    )
                 trade = self.aggregator.get_active_trade(symbol)
                 persist_aggregate = getattr(self, "_on_aggregated_signal", None)
                 if persist_aggregate is not None:
