@@ -1046,6 +1046,7 @@ class OrderflowSystem:
                     signal.direction.value.lower(),
                 )
                 return
+            signal.details = dict(signal.details or {})
             signal.details["timeframe_alignment"] = mtf_alignment
 
         # Store raw signal
