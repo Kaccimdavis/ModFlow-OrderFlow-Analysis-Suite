@@ -355,3 +355,26 @@ def test_hosted_gold_entry_alignment_fails_closed_with_insufficient_history():
 
     assert result["direction"] == "neutral"
     assert result["aligned_count"] == 0
+
+
+
+def test_hosted_gold_entry_alignment_accepts_exactly_three_of_four_timeframes():
+    from types import SimpleNamespace
+
+    minute_ms = 60_000
+    day_ms = 86_400_000
+    candles = []
+    for day in range(26):
+        daily_base = 2_300.0 - 2.0 * day if day < 21 else 2_260.0 + 0.5 * (day - 21)
+        for minute in range(1_440):
+            close = daily_base + minute / 1_440
+            candles.append(SimpleNamespace(
+                timestamp_ms=(day * 1_440 + minute) * minute_ms,
+                close=close,
+            ))
+    result = evaluate_timeframe_alignment(candles, now_ms=26 * day_ms)
+
+    assert result["timeframes"]["1d"]["direction"] == "sell"
+    assert all(result["timeframes"][frame]["direction"] == "buy" for frame in ("4h", "1h", "15m"))
+    assert result["direction"] == "buy"
+    assert result["aligned_count"] == 3
