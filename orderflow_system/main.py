@@ -67,6 +67,8 @@ from orderflow_system.patterns.initiative import InitiativeDetector
 from orderflow_system.patterns.sweep import SweepDetector
 from orderflow_system.patterns.exhaustion import ExhaustionDetector
 from orderflow_system.patterns.divergence import DivergenceDetector
+from orderflow_system.patterns.vwap_entry import detect_vwap_entry
+from orderflow_system.atlas.vwap import VWAPStudy
 from orderflow_system.signals.profile_framing import ProfileFramingEngine
 from orderflow_system.signals.aggregator import SignalAggregator
 from orderflow_system.alerts.telegram_bot import TelegramAlertBot
@@ -113,6 +115,7 @@ class InstrumentPipeline:
         self.orderbook_tracker = OrderbookTracker(
             thin_threshold=config.sweep.thin_book_threshold
         )
+        self.vwap_study = VWAPStudy(symbol=self.symbol, tick_size=config.tick_size, window_s=86_400, bands=(1.0, 2.0))
 
         # Pattern detectors
         self.absorption = AbsorptionDetector(config.absorption, tick_size=config.tick_size)
@@ -138,6 +141,7 @@ class InstrumentPipeline:
     async def process_tick(self, tick: Tick):
         """Process a single tick through the pipeline."""
         self._current_price = tick.price
+        self.vwap_study.on_tick(tick)
         self._tick_count += 1
         tick_timestamp_ms = int(tick.timestamp_ms or 0)
         if tick_timestamp_ms > self._last_tick_timestamp_ms:
@@ -202,6 +206,44 @@ class InstrumentPipeline:
         if div_signal:
             signals.append(div_signal)
             logger.info(f"[{self.symbol}] {div_signal}")
+
+        # VWAP entry logic runs only for the hosted gold instrument. Build strictly completed
+        # 15M candles from closed M1 bars; the live VWAP itself is accumulated from actual ticks.
+        if self.symbol == "XAUUSDT":
+            source = self.candle_builder.get_recent_candles(1200)
+            buckets: dict[int, Candle] = {}
+            counts: dict[int, int] = {}
+            for item in source:
+                start = (item.timestamp_ms // 900_000) * 900_000
+                if start + 900_000 > candle.timestamp_ms + 60_000:
+                    continue
+                if start not in buckets:
+                    buckets[start] = Candle(
+                        timestamp_ms=start, open=item.open, high=item.high, low=item.low,
+                        close=item.close, volume=item.volume, buy_volume=item.buy_volume,
+                        sell_volume=item.sell_volume,
+                    )
+                    counts[start] = 1
+                else:
+                    bar = buckets[start]
+                    bar.high = max(bar.high, item.high)
+                    bar.low = min(bar.low, item.low)
+                    bar.close = item.close
+                    bar.volume += item.volume
+                    bar.buy_volume += item.buy_volume
+                    bar.sell_volume += item.sell_volume
+                    counts[start] += 1
+            completed_15m = [bar for ts, bar in sorted(buckets.items()) if counts[ts] == 15]
+            vwap_signal = detect_vwap_entry(
+                completed_15m,
+                self.vwap_study.snapshot(points=1),
+                tick_size=self.config.tick_size,
+                absorption_confirmed=bool(abs_signal and abs_signal.direction == Side.BUY) or
+                                     bool(abs_signal and abs_signal.direction == Side.SELL),
+            )
+            if vwap_signal:
+                signals.append(vwap_signal)
+                logger.info(f"[{self.symbol}] {vwap_signal}")
 
         # Route signals to the system if callback is set
         if signals and self._on_signals_callback:
@@ -975,7 +1017,7 @@ class OrderflowSystem:
         if (
             os.environ.get("FREYR_MODFLOW_SESSIONS_ONLY") == "1"
             and symbol == "XAUUSDT"
-            and signal.signal_type == SignalType.ABSORPTION
+            and signal.signal_type in (SignalType.ABSORPTION, SignalType.VWAP)
             and not _freyr_entry_session_open()
         ):
             return
