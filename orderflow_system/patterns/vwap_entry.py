@@ -54,7 +54,10 @@ def detect_vwap_entry(
     for name, side, confirmed, level in candidates:
         if not confirmed:
             continue
-        delta_flip = (candles[-2].delta * d.delta < 0) if len(candles) >= 2 else False
+        delta_flip = (
+            len(candles) >= 2 and candles[-2].delta * d.delta < 0 and
+            ((side == Side.BUY and d.delta > 0) or (side == Side.SELL and d.delta < 0))
+        )
         strength = min(95.0, 70.0 + (10.0 if delta_flip else 0.0) + (10.0 if absorption_confirmed else 0.0))
         return Signal(
             timestamp_ms=d.timestamp_ms + 900_000,
