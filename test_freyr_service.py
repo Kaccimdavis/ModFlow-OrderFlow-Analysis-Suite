@@ -9,6 +9,7 @@ from enum import Enum
 from orderflow_system.data.models import Signal, SignalType, Side, TradePhase, TradeState
 from orderflow_system.config.settings import DataSource
 from orderflow_system.main import _freyr_entry_session_open
+from orderflow_system.signals.timeframe_alignment import evaluate_timeframe_alignment
 from orderflow_system.signals.aggregator import AggregatedSignal
 from orderflow_system.freyr_service import (
     FreyrEventStore,
@@ -323,3 +324,34 @@ def test_normal_mode_requires_binance_and_fresh_trade_and_book():
     assert _operating_mode(DataSource.BINANCE, healthy) == "normal"
     assert _operating_mode(DataSource.BINANCE, degraded) == "degraded"
     assert _operating_mode(DataSource.HYPERLIQUID, healthy) == "degraded"
+
+
+
+def test_hosted_gold_entry_alignment_accepts_three_of_four_or_more():
+    from types import SimpleNamespace
+
+    minute_ms = 60_000
+    day_ms = 86_400_000
+    candles = [
+        SimpleNamespace(timestamp_ms=index * minute_ms, close=2_300.0 + index * 0.001)
+        for index in range(26 * 1_440)
+    ]
+    result = evaluate_timeframe_alignment(candles, now_ms=26 * day_ms)
+
+    assert result["direction"] == "buy"
+    assert result["aligned_count"] == 4
+    assert set(result["timeframes"]) == {"1d", "4h", "1h", "15m"}
+    assert all(item["bars"] >= 25 for item in result["timeframes"].values())
+
+
+def test_hosted_gold_entry_alignment_fails_closed_with_insufficient_history():
+    from types import SimpleNamespace
+
+    candles = [
+        SimpleNamespace(timestamp_ms=index * 60_000, close=2_300.0 + index * 0.01)
+        for index in range(10 * 1_440)
+    ]
+    result = evaluate_timeframe_alignment(candles, now_ms=10 * 86_400_000)
+
+    assert result["direction"] == "neutral"
+    assert result["aligned_count"] == 0
