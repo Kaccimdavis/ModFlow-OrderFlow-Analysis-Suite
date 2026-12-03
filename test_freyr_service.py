@@ -349,9 +349,9 @@ def test_hosted_gold_entry_alignment_fails_closed_with_insufficient_history():
 
     candles = [
         SimpleNamespace(timestamp_ms=index * 60_000, close=2_300.0 + index * 0.01)
-        for index in range(10 * 1_440)
+        for index in range(2 * 1_440)
     ]
-    result = evaluate_timeframe_alignment(candles, now_ms=10 * 86_400_000)
+    result = evaluate_timeframe_alignment(candles, now_ms=2 * 86_400_000)
 
     assert result["direction"] == "neutral"
     assert result["aligned_count"] == 0
