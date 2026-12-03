@@ -26,6 +26,7 @@ class SignalType(Enum):
     SWEEP = "book_sweep"
     EXHAUSTION = "exhaustion"
     DIVERGENCE = "delta_divergence"
+    VWAP = "vwap_rejection"
 
 
 class TradePhase(Enum):
