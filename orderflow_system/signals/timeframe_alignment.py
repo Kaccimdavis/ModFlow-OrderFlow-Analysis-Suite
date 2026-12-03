@@ -43,7 +43,7 @@ def evaluate_timeframe_alignment(candles: list[Any], now_ms: int | None = None) 
                 grouped[name][bucket].append(candle)
 
     readings: dict[str, dict[str, Any]] = {}
-    for name, (duration, minimum_minutes) in TIMEFRAMES.items():
+    for name, (_duration, minimum_minutes) in TIMEFRAMES.items():
         bars: list[tuple[int, float]] = []
         for start, items in sorted(grouped[name].items()):
             if len(items) < minimum_minutes:
