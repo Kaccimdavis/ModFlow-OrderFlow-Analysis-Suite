@@ -34,11 +34,11 @@ from orderflow_system.main import OrderflowSystem
 
 SIGNATURE_WINDOW_SECONDS = 60
 MAX_SIGNAL_ROWS = 100
-ANALYSIS_CANDLE_HISTORY = 12000  # Retain enough calendar history to verify 30 completed 4H bars.
+ANALYSIS_CANDLE_HISTORY = 52_000  # 33 completed daily bars plus buffer, sourced from verified closed M1 history.
 
 logger = logging.getLogger(__name__)
 
-ANALYSIS_MIN_HISTORY = 7200  # 30 x 4H bars; never lower the analysis requirement to hide missing history.
+ANALYSIS_MIN_HISTORY = 47_520  # 33 x 1,440 closed M1 candles; never lower the daily-history requirement.
 ANALYSIS_INTERVAL_MS = 60_000
 BINANCE_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -981,8 +981,8 @@ async def analysis_market_data(
     if not store.healthy:
         raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy")
 
-    # Four screenshot slots include 4H. Keep 12,000 closed 1m bars available,
-    # while requiring at least 7,200 (30 complete 4H bars) before analysis.
+    # Screenshot analysis needs 33 completed daily bars. Keep 52,000 closed M1 bars,
+    # enough for 33 x 1,440 minutes plus a small buffer.
     candles = pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)
     if len(candles) < ANALYSIS_MIN_HISTORY:
         async with ANALYSIS_HISTORY_LOCK:
@@ -1003,7 +1003,7 @@ async def analysis_market_data(
                     detail = (
                         "ModFlow could not load the required verified candle history "
                         f"(preferred_source={request.app.state.data_source.value}; "
-                        f"required={ANALYSIS_MIN_HISTORY} closed 1m candles; "
+                        f"required={ANALYSIS_MIN_HISTORY} closed 1m candles (33 daily bars); "
                         f"reason={str(exc)[:220]})"
                     )
                     raise HTTPException(status_code=503, detail=detail) from exc
@@ -1019,6 +1019,8 @@ async def analysis_market_data(
         "symbol": "XAUUSD",
         "provider_symbol": "XAUUSDT",
         "timeframe": "1m",
+        "current_price": float(pipeline.current_price),
+        "last_tick_at": int(market["last_tick_at"] or 0),
         "source": request.app.state.market_source,
         "operating_mode": _operating_mode(request.app.state.data_source, market),
         "orderbook_fresh": market["orderbook_fresh"],
