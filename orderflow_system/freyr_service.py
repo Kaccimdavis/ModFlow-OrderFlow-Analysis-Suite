@@ -469,8 +469,7 @@ def _restore_trade(raw: dict[str, Any]):
 
 def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSystem:
     engine = OrderflowSystem(instruments=[get_gold_config()], data_source=source)
-    # The generic desktop builder keeps 5,000 candles. The hosted analysis API needs
-    # 12,000 one-minute bars to verify 30 completed 4H candles without weakening validation.
+    # Retain enough M1 history for 33 daily bars and the hosted 1D/4H/1H/15M alignment checks.
     pipeline = engine.pipelines.get("XAUUSDT")
     if pipeline is not None:
         pipeline.candle_builder._max_history = max(pipeline.candle_builder._max_history, ANALYSIS_CANDLE_HISTORY)
@@ -779,6 +778,26 @@ async def lifespan(app: FastAPI):
     store = FreyrEventStore(os.environ.get("MODFLOW_EVENT_DB_PATH", "/data/modflow-events.sqlite3"))
     source = await probe_gold_data_source()
     engine = build_gold_engine(source, store)
+
+    # Seed verified closed M1 history before the live feed starts. Without this,
+    # the daily timeframe would be empty after a restart and the entry gate must
+    # correctly reject every candidate until enough history accumulates.
+    pipeline = engine.pipelines.get("XAUUSDT")
+    if pipeline is not None:
+        try:
+            historical, history_source, _failures = await asyncio.to_thread(
+                fetch_verified_analysis_history, source
+            )
+            loaded = pipeline.candle_builder.load_historical_candles(historical)
+            logger.info(
+                "Hosted Gold MTF history seeded: source=%s fetched=%d loaded=%d retained=%d",
+                history_source.value, len(historical), loaded,
+                len(pipeline.candle_builder.get_recent_candles(ANALYSIS_CANDLE_HISTORY)),
+            )
+        except Exception:
+            logger.exception(
+                "Hosted Gold MTF history backfill unavailable; new entries remain fail-closed"
+            )
 
     app.state.event_store = store
     app.state.engine = engine
