@@ -28,7 +28,7 @@ def test_delta_and_absorption_are_optional_vwap_confluences():
     candles = [
         _candle(0, 99.0, 99.4, 98.8, 99.1),
         _candle(900_000, 99.1, 100.2, 99.0, 100.1),
-        _candle(1_800_000, 100.1, 100.3, 99.9, 100.0),
+        _candle(1_800_000, 100.1, 100.3, 99.9, 100.05),
         _candle(2_700_000, 100.0, 100.4, 99.8, 100.3),
     ]
     snapshot = {"vwap": 100.0, "bands": [{"k": 1.0, "upper": 101.0, "lower": 99.0}]}
@@ -56,5 +56,5 @@ def test_vwap_signal_reaches_modflow_trade_state_machine_at_1_8r():
     assert result is not None
     assert result.action == "enter"
     assert result.direction == Side.SELL
-    assert result.risk_reward == 1.8
+    assert abs(result.risk_reward - 1.8) < 1e-9
     assert engine.get_active_trade("XAUUSDT") is not None
