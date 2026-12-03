@@ -238,9 +238,11 @@ class InstrumentPipeline:
                 completed_15m,
                 self.vwap_study.snapshot(points=1),
                 tick_size=self.config.tick_size,
-                absorption_confirmed=bool(abs_signal and abs_signal.direction == Side.BUY) or
-                                     bool(abs_signal and abs_signal.direction == Side.SELL),
+                absorption_confirmed=False,
             )
+            if vwap_signal and abs_signal and abs_signal.direction == vwap_signal.direction:
+                vwap_signal.details["absorption_confluence"] = True
+                vwap_signal.strength = min(95.0, vwap_signal.strength + 10.0)
             if vwap_signal:
                 signals.append(vwap_signal)
                 logger.info(f"[{self.symbol}] {vwap_signal}")
