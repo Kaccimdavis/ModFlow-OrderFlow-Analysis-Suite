@@ -137,6 +137,7 @@ class InstrumentPipeline:
         # (persistence + WS broadcast). Wired by OrderflowSystem.
         self._on_candle_closed_callback = None
         self._candle_count: int = 0
+        self._last_vwap_signal_bar_ms: int = 0
 
     async def process_tick(self, tick: Tick):
         """Process a single tick through the pipeline."""
@@ -240,10 +241,11 @@ class InstrumentPipeline:
                 tick_size=self.config.tick_size,
                 absorption_confirmed=False,
             )
-            if vwap_signal and abs_signal and abs_signal.direction == vwap_signal.direction:
-                vwap_signal.details["absorption_confluence"] = True
-                vwap_signal.strength = min(95.0, vwap_signal.strength + 10.0)
-            if vwap_signal:
+            if vwap_signal and vwap_signal.timestamp_ms > self._last_vwap_signal_bar_ms:
+                if abs_signal and abs_signal.direction == vwap_signal.direction:
+                    vwap_signal.details["absorption_confluence"] = True
+                    vwap_signal.strength = min(95.0, vwap_signal.strength + 10.0)
+                self._last_vwap_signal_bar_ms = vwap_signal.timestamp_ms
                 signals.append(vwap_signal)
                 logger.info(f"[{self.symbol}] {vwap_signal}")
 
