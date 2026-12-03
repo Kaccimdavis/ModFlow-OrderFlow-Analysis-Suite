@@ -120,6 +120,10 @@ class SignalAggregator:
                 return self._handle_absorption_at_level(
                     instrument, signal, bias, active_trade, current_price, recent_candles, now_ms, tick_size
                 )
+            elif signal.signal_type == SignalType.VWAP:
+                return self._handle_vwap_entry(
+                    instrument, signal, current_price, recent_candles, now_ms, tick_size
+                )
             elif signal.signal_type == SignalType.SWEEP:
                 # Sweep at watched level — generate alert but don't enter
                 return self._handle_sweep_at_level(
@@ -198,8 +202,12 @@ class SignalAggregator:
         tick_size: float = 0.0,
     ) -> Optional[AggregatedSignal]:
         """Check if a new signal qualifies for entry at a profile level."""
+        if signal.signal_type == SignalType.VWAP:
+            return self._handle_vwap_entry(
+                instrument, signal, current_price, recent_candles, now_ms, tick_size
+            )
         if signal.signal_type != SignalType.ABSORPTION:
-            return None  # Only absorption triggers new entries
+            return None  # Absorption and confirmed VWAP rejection trigger new entries
 
         if bias is None or not bias.qualified_levels:
             return None
@@ -263,6 +271,67 @@ class SignalAggregator:
                 f"ENTRY SIGNAL: Absorption at {nearest.level_type.value} "
                 f"({nearest.price:.2f}). Score: {score:.0f}. "
                 f"SL: {sl:.2f}, TP: {tp:.2f}"
+            ),
+        )
+        self._last_signal_time[instrument] = now_ms
+        remember_signal(self._signal_history, agg)
+        return agg
+
+    def _handle_vwap_entry(
+        self,
+        instrument: str,
+        signal: Signal,
+        current_price: float,
+        recent_candles: list[Candle],
+        now_ms: int,
+        tick_size: float = 0.0,
+    ) -> Optional[AggregatedSignal]:
+        """Publish a confirmed VWAP rejection with a structural stop and fixed 1.8R target."""
+        if len(recent_candles) < 14 or not math.isfinite(current_price) or current_price <= 0:
+            return None
+        rejection_low = float(signal.details.get("rejection_low") or 0.0)
+        rejection_high = float(signal.details.get("rejection_high") or 0.0)
+        if rejection_low <= 0 or rejection_high < rejection_low:
+            return None
+        candles = recent_candles[-14:]
+        true_ranges = []
+        for index, candle in enumerate(candles):
+            previous_close = candles[index - 1].close if index else candle.close
+            true_ranges.append(max(candle.high - candle.low, abs(candle.high - previous_close), abs(candle.low - previous_close)))
+        atr = sum(true_ranges) / len(true_ranges)
+        if not math.isfinite(atr) or atr <= 0:
+            return None
+        buffer = max(atr * 0.15, max(0.0, tick_size) * 2, current_price * 1e-6)
+        if signal.direction == Side.BUY:
+            stop = min(rejection_low - buffer, current_price - atr * 0.20)
+            risk = current_price - stop
+            target = current_price + risk * 1.8
+            if not (0 < stop < current_price < target):
+                return None
+        elif signal.direction == Side.SELL:
+            stop = max(rejection_high + buffer, current_price + atr * 0.20)
+            risk = stop - current_price
+            target = current_price - risk * 1.8
+            if not (0 < target < current_price < stop):
+                return None
+        else:
+            return None
+        score = min(100.0, max(0.0, float(signal.strength)))
+        if score < self.min_composite_score:
+            return None
+        trade = TradeState(instrument=instrument, direction=signal.direction, qualified_level=signal.price_level)
+        trade.advance_to_position(current_price, stop, target)
+        self._active_trades[instrument] = trade
+        agg = AggregatedSignal(
+            timestamp_ms=now_ms, symbol=instrument, direction=signal.direction,
+            composite_score=score, signals=[signal], action="enter",
+            entry_price=current_price, suggested_sl=stop, suggested_tp=target,
+            risk_reward=trade.rr_ratio,
+            notes=(
+                f"VWAP ENTRY: {signal.details.get('setup', 'VWAP rejection')} confirmed on a completed 15M candle. "
+                f"Delta flip confluence: {'yes' if signal.details.get('delta_flip_confluence') else 'no'}. "
+                f"Absorption confluence: {'yes' if signal.details.get('absorption_confluence') else 'no'}. "
+                f"Score: {score:.0f}. SL: {stop:.2f}, TP: {target:.2f} (1.8R)."
             ),
         )
         self._last_signal_time[instrument] = now_ms
