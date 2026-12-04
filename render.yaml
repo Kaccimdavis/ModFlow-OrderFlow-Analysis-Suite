@@ -21,7 +21,7 @@ services:
       - key: MODFLOW_EVENT_DB_PATH
         value: /data/modflow-events.sqlite3
       - key: FREYR_MODFLOW_SESSIONS_ONLY
-        value: "1"
+        value: "0"
       - key: FREYR_WEBHOOK_URL
         value: https://freyyy.vercel.app/api/cron/signals
       - key: FREYR_WEBHOOK_ENABLED
