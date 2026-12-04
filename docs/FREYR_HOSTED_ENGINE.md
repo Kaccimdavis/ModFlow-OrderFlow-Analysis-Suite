@@ -7,9 +7,9 @@ Freyr's Next.js application is the user interface and notification inbox. This s
 - Container: `Dockerfile.freyr`
 - API: `orderflow_system.freyr_service:app`
 - Instrument: `XAUUSDT`; Binance USDⓈ-M is primary, with Hyperliquid `xyz:GOLD` as fallback
-- Entry sessions: London and New York weekdays; timezone/DST handled by IANA zones
+- Trial mode: all weekdays and sessions; session and MTF alignment gates disabled
 - Feed selection: checks Binance `XAUUSDT` at startup and switches to Hyperliquid `xyz:GOLD` after 60 seconds of sustained Binance feed staleness
-- Publication floor: 70%, enforced inside ModFlow
+- Trial publication floor: 55%, enforced inside ModFlow; structural stop/target levels remain valid with a minimum 1R target
 - State and event outbox: SQLite files under `/data`
 - Notifications: ModFlow pushes outbox events to Freyr immediately; GitHub Actions scans every five minutes as a fallback, with Vercel's daily cron as an additional reconciliation fallback
 - Persistent Gold milestones: first +20 pips, then every additional +20 pips, with catch-up after reconnect/restart
