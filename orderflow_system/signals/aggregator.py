@@ -236,12 +236,12 @@ class SignalAggregator:
             return None
 
         # Build levels from local structure and volatility. If no valid structural
-        # target exists at >=2R, do not manufacture a trade.
+        # target exists at >=1R, do not manufacture a trade.
         levels = self._compute_sl_tp(
             signal.direction, nearest, bias, current_price, recent_candles, tick_size
         )
         if levels is None:
-            logger.info("[%s] Entry skipped: no valid structural SL/TP at minimum 2R", instrument)
+            logger.info("[%s] Entry skipped: no valid structural SL/TP at minimum 1R", instrument)
             return None
         sl, tp = levels
 
@@ -377,7 +377,7 @@ class SignalAggregator:
             signal.direction, nearest_level, bias, current_price, recent_candles, tick_size
         )
         if levels is None:
-            logger.info("[%s] Watched entry skipped: no valid structural SL/TP at minimum 2R", instrument)
+            logger.info("[%s] Watched entry skipped: no valid structural SL/TP at minimum 1R", instrument)
             return None
         sl, tp = levels
 
@@ -589,7 +589,7 @@ class SignalAggregator:
         recent_candles: list[Candle],
         tick_size: float = 0.0,
     ) -> Optional[tuple[float, float]]:
-        """Build structure/ATR-based levels and require a real target at >=2R.
+        """Build structure/ATR-based levels and require a real target at >=1R.
 
         The old calculation always used VAH/VAL as the target, even when price had
         already crossed that level. It also used the full value-area width for SL
@@ -645,7 +645,7 @@ class SignalAggregator:
                 float(price) for price in target_prices
                 if price is not None and math.isfinite(float(price)) and float(price) > current_price
             })
-            candidates = [price for price in favourable if (price - current_price) / risk >= 2.0]
+            candidates = [price for price in favourable if (price - current_price) / risk >= 1.0]
             tp = candidates[0] if candidates else None
             valid_order = sl < current_price < (tp or 0)
         else:
@@ -662,7 +662,7 @@ class SignalAggregator:
                 float(price) for price in target_prices
                 if price is not None and math.isfinite(float(price)) and float(price) < current_price
             }, reverse=True)
-            candidates = [price for price in favourable if (current_price - price) / risk >= 2.0]
+            candidates = [price for price in favourable if (current_price - price) / risk >= 1.0]
             tp = candidates[0] if candidates else None
             valid_order = (tp or 0) < current_price < sl
 
@@ -671,7 +671,7 @@ class SignalAggregator:
 
         reward = abs(tp - current_price)
         rr = reward / risk
-        if not math.isfinite(rr) or rr < 2.0:
+        if not math.isfinite(rr) or rr < 1.0:
             return None
 
         # Gold is quoted to cents in the hosted XAUUSDT feed; preserve finer precision
