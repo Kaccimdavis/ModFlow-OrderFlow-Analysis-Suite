@@ -473,7 +473,7 @@ def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSy
     pipeline = engine.pipelines.get("XAUUSDT")
     if pipeline is not None:
         pipeline.candle_builder._max_history = max(pipeline.candle_builder._max_history, ANALYSIS_CANDLE_HISTORY)
-    engine.aggregator.min_composite_score = 70.0
+    engine.aggregator.min_composite_score = 55.0
     engine.aggregator.signal_cooldown_seconds = 600.0
     saved_trade = store.load_trade("XAUUSDT")
     if saved_trade:
