@@ -156,9 +156,9 @@ def test_the_prune_summary_round_trips(tmp_path, monkeypatch):
     store.save_last_prune({"at_ms": 123, "deleted": 7, "retention_days": 7})
     assert store.storage_state_path().is_file()
     assert store.load_last_prune()["deleted"] == 7
-def test_retention_covers_the_other_tables_too(tmp_path):
-    """Only `ticks` was pruned: candles, signals, profiles and the atlas event log grew forever."""
-    from orderflow_system.data.database import Database, readonly_snapshot  # noqa: F401
+def test_retention_preserves_derived_market_history(tmp_path):
+    """Raw-tick retention must never erase candles, signals or volume-profile history."""
+    from orderflow_system.data.database import Database
 
     async def run():
         db = Database(str(tmp_path / "t.db"))
@@ -178,14 +178,17 @@ def test_retention_covers_the_other_tables_too(tmp_path):
         await db._db.commit()
 
         out = await db.prune_other_tables(NOW_MS - 30 * DAY)
-        keep = await (await db._db.execute("SELECT COUNT(*) FROM candles")).fetchone()
+        counts = {}
+        for table in ("candles", "signals", "volume_profiles"):
+            row = await (await db._db.execute(f"SELECT COUNT(*) FROM {table}")).fetchone()
+            counts[table] = int(row[0])
         await db.close()
-        return out, keep[0]
+        return out, counts
 
-    out, candles_left = asyncio.run(run())
-    assert out["candles"] == 1 and out["signals"] == 1 and out["volume_profiles"] == 1
-    assert out["atlas_events"] == -1, "a table this database does not own reports -1, never raises"
-    assert candles_left == 1, "the row inside the window must survive"
+    out, counts = asyncio.run(run())
+    assert out == {"candles": 0, "signals": 0, "atlas_events": 0,
+                   "volume_profiles": 0, "trade_journal": 0}
+    assert counts == {"candles": 2, "signals": 2, "volume_profiles": 1}
 
 
 def test_the_vacuum_conversion_refuses_without_free_space(tmp_path, monkeypatch):
@@ -225,9 +228,9 @@ def test_retention_covers_the_trade_journal():
             await db._db.commit()
 
             out = await db.prune_other_tables(NOW_MS - 30 * DAY)
-            assert out["trade_journal"] == 1, out
+            assert out["trade_journal"] == 0, out
             cur = await db._db.execute("SELECT COUNT(*) FROM trade_journal")
-            assert int((await cur.fetchone())[0]) == 2, "the recent and the undated rows survive"
+            assert int((await cur.fetchone())[0]) == 3, "all historical and undated trades survive"
             await db.close()
 
     asyncio.run(scenario())
