@@ -70,6 +70,7 @@ from orderflow_system.patterns.divergence import DivergenceDetector
 from orderflow_system.patterns.vwap_entry import detect_vwap_entry
 from orderflow_system.atlas.vwap import VWAPStudy
 from orderflow_system.signals.profile_framing import ProfileFramingEngine
+from orderflow_system.signals.timeframe_alignment import evaluate_timeframe_alignment
 from orderflow_system.signals.aggregator import SignalAggregator
 from orderflow_system.alerts.telegram_bot import TelegramAlertBot
 from orderflow_system.dashboard.websocket_manager import WebSocketManager
@@ -1026,9 +1027,30 @@ class OrderflowSystem:
         ):
             return
 
-        # Hosted Freyr mode keeps the London/New York session gate above, but
-        # does not require multi-timeframe alignment. That extra 3-of-4 gate
-        # suppressed otherwise valid absorption/VWAP entries during the trial.
+        # Hosted Freyr mode requires at least 2 of 4 timeframe readings
+        # to align with the candidate direction. London/New York session gate
+        # above remains in force for new absorption/VWAP entries.
+        mtf_alignment = None
+        if (
+            os.environ.get("FREYR_MODFLOW_SESSIONS_ONLY") == "1"
+            and symbol == "XAUUSDT"
+            and signal.signal_type in (SignalType.ABSORPTION, SignalType.VWAP)
+        ):
+            mtf_alignment = evaluate_timeframe_alignment(
+                pipeline.candle_builder.get_recent_candles(52_000)
+            )
+            if (
+                mtf_alignment["aligned_count"] < 2
+                or mtf_alignment["direction"] != signal.direction.value.lower()
+            ):
+                logger.info(
+                    "[%s] Entry candidate held: 2-of-4 timeframe alignment is %s (%s/4), candidate=%s",
+                    symbol, mtf_alignment["direction"], mtf_alignment["aligned_count"],
+                    signal.direction.value.lower(),
+                )
+                return
+            signal.details = dict(signal.details or {})
+            signal.details["timeframe_alignment"] = mtf_alignment
 
         # Store raw signal
         try:
