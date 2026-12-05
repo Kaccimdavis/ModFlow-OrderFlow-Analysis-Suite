@@ -1063,7 +1063,14 @@ class OrderflowSystem:
                         await persist_aggregate(symbol, agg, trade)
                     except Exception:
                         logger.exception("ModFlow signal event persistence failed for %s", symbol)
-                await self.telegram.send_signal_alert(symbol, agg, bias, trade)
+                # Hosted Freyr keeps preliminary sweep/watch decisions silent.
+                # They remain persisted in ModFlow's decision history, but only confirmed
+                # entries and trade lifecycle events may notify downstream consumers.
+                if not (
+                    os.environ.get("FREYR_MODFLOW_SESSIONS_ONLY") == "1"
+                    and agg.action == "alert_only"
+                ):
+                    await self.telegram.send_signal_alert(symbol, agg, bias, trade)
 
                 # Broadcast signal + trade state to dashboard
                 await self.ws_manager.broadcast_signal(symbol, agg)
