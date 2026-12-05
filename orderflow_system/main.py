@@ -71,7 +71,6 @@ from orderflow_system.patterns.vwap_entry import detect_vwap_entry
 from orderflow_system.atlas.vwap import VWAPStudy
 from orderflow_system.signals.profile_framing import ProfileFramingEngine
 from orderflow_system.signals.aggregator import SignalAggregator
-from orderflow_system.signals.timeframe_alignment import evaluate_timeframe_alignment
 from orderflow_system.alerts.telegram_bot import TelegramAlertBot
 from orderflow_system.dashboard.websocket_manager import WebSocketManager
 from orderflow_system.dashboard.app import app as dashboard_app, set_system, ws_manager
