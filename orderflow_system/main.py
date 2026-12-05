@@ -1236,9 +1236,19 @@ class OrderflowSystem:
         from orderflow_system.desktop.engine import clamp_data_settings
 
         _sh, days, _ph = clamp_data_settings(config_store.load_config())
+        # Hosted persistent disks are deliberately small. Allow an explicit server-side
+        # retention override without changing desktop users' saved settings.
+        retention_override = os.environ.get("MODFLOW_RETENTION_DAYS")
+        if retention_override is not None:
+            try:
+                days = max(1, min(7, int(retention_override)))
+            except (TypeError, ValueError):
+                logger.warning("invalid MODFLOW_RETENTION_DAYS=%r; using configured retention", retention_override)
         if days <= 0:
             return {"skipped": "retention_days=0 — nothing pruned"}
         cutoff_ms = int((datetime.now(timezone.utc).timestamp() - days * 86400) * 1000)
+        # Recover space held by a stale WAL before attempting any delete transactions.
+        await self.db.checkpoint_truncate()
         before = await self.db.storage_snapshot()
         instruments = await self.db.tick_instruments() or list(self.pipelines.keys())
         deleted = await self.db.prune_ticks(cutoff_ms, instruments)
