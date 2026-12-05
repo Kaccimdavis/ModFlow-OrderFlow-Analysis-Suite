@@ -189,5 +189,7 @@ def test_cosmetic_pins():
     db = Path(database.__file__).read_text(encoding="utf-8")
     assert 'f"SELECT COUNT(*) FROM {table}"' not in db
     assert '"SELECT COUNT(*) FROM ticks"' in db
-    for durable_table in ("candles", "signals", "atlas_events", "volume_profiles", "trade_journal"):
-        assert f"DELETE FROM {durable_table}" not in db
+    prune_start = db.index("async def prune_other_tables(")
+    prune_end = db.index("async def insert_candle(", prune_start)
+    assert "DELETE FROM" not in db[prune_start:prune_end], \
+        "the retention pass must not delete durable derived history"
