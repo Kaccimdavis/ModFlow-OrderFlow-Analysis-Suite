@@ -179,7 +179,7 @@ def test_client_aborts_do_not_reach_the_log_sinks():
 
 def test_cosmetic_pins():
     """F-08: the sha1 here is an identity digest, not security — annotated so a scanner (and a
-    reader) knows. The two dynamic-SQL loops now use static statement strings."""
+    reader) knows. Storage SQL remains static, and retention never deletes durable history."""
     from orderflow_system.data import database
     from orderflow_system.desktop import single_instance
 
@@ -189,4 +189,5 @@ def test_cosmetic_pins():
     db = Path(database.__file__).read_text(encoding="utf-8")
     assert 'f"SELECT COUNT(*) FROM {table}"' not in db
     assert '"SELECT COUNT(*) FROM ticks"' in db
-    assert '"DELETE FROM atlas_events WHERE ts_ms < ?"' in db
+    for durable_table in ("candles", "signals", "atlas_events", "volume_profiles", "trade_journal"):
+        assert f"DELETE FROM {durable_table}" not in db
