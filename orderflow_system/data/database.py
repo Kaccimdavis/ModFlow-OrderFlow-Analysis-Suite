@@ -257,12 +257,28 @@ class Database:
 
     # ── R5: storage retention ─────────────────────────────────────────────
 
-    async def prune_ticks(self, cutoff_ms: int, instruments: list[str], batch: int = 50_000) -> int:
-        """Delete ticks older than *cutoff_ms*; returns the rows deleted.
+    async def checkpoint_truncate(self) -> bool:
+        """Checkpoint and truncate the WAL without rebuilding the database file."""
+        if not self._db:
+            return False
+        try:
+            await self._db.commit()
+            cur = await self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            row = await cur.fetchone()
+            await self._db.commit()
+            busy = int(row[0]) if row else 0
+            if busy:
+                logger.warning("WAL truncate checkpoint is busy; retrying on next storage pass")
+            return not busy
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("WAL truncate checkpoint failed: %s", exc)
+            return False
 
-        Per instrument (the composite index leads with `instrument`), in bounded batches —
-        SQLite here has no `DELETE … LIMIT`, so each batch deletes by rowid subquery and
-        commits, keeping the writer's lock windows short.
+    async def prune_ticks(self, cutoff_ms: int, instruments: list[str], batch: int = 5_000) -> int:
+        """Delete old raw ticks in small committed batches and reclaim WAL space each time.
+
+        Derived candles, signals, profiles and the trade journal are deliberately not
+        part of this retention operation; those are durable analysis/history records.
         """
         if not self._db or cutoff_ms <= 0:
             return 0
@@ -277,6 +293,8 @@ class Database:
                 n = cur.rowcount or 0
                 await self._db.commit()
                 total += n
+                if n:
+                    await self.checkpoint_truncate()
                 if n < batch:
                     break
         return total
@@ -421,45 +439,20 @@ class Database:
             return False
 
     async def prune_other_tables(self, cutoff_ms: int) -> dict[str, int]:
-        """Trim the tables the tick pass does not own, on the same retention window.
+        """Preserve all derived market history and trade records.
 
-        Retention is a promise about the STORE, not about one table: candles, signals, volume
-        profiles and the atlas event log grew forever while only `ticks` was pruned (measured on
-        this machine: 11 consecutive passes reported "deleted 0 tick rows" and left everything
-        else untouched). A missing table (an older file) reports -1 instead of raising.
+        Hosted retention is intentionally limited to raw tick rows. Candles, signals,
+        volume profiles, atlas events and trade-journal rows are durable records used
+        by analysis, audit and historical performance views; deleting them by age
+        silently destroys useful user history.
         """
-        out: dict[str, int] = {}
-        for table, delete_sql in (("candles", "DELETE FROM candles WHERE timestamp_ms < ?"),
-                                  ("signals", "DELETE FROM signals WHERE timestamp_ms < ?"),
-                                  ("atlas_events", "DELETE FROM atlas_events WHERE ts_ms < ?")):
-            try:
-                cur = await self._db.execute(delete_sql, (int(cutoff_ms),))
-                out[table] = int(cur.rowcount or 0)
-            except Exception:                          # noqa: BLE001 — a missing table is not fatal
-                out[table] = -1
-        try:
-            # volume_profiles keeps a TEXT session date (YYYY-MM-DD, UTC — session_window's label)
-            import datetime as _dt
-
-            floor = _dt.datetime.fromtimestamp(int(cutoff_ms) / 1000.0,
-                                               tz=_dt.timezone.utc).strftime("%Y-%m-%d")
-            cur = await self._db.execute("DELETE FROM volume_profiles WHERE session_date < ?", (floor,))
-            out["volume_profiles"] = int(cur.rowcount or 0)
-        except Exception:                              # noqa: BLE001
-            out["volume_profiles"] = -1
-        try:
-            # MEM-A2-09: the trade journal was never pruned at all. A row is aged by its exit
-            # (or its entry while still open); a row with neither timestamp is left alone.
-            cur = await self._db.execute(
-                "DELETE FROM trade_journal "
-                "WHERE COALESCE(exit_time_ms, entry_time_ms) IS NOT NULL "
-                "AND COALESCE(exit_time_ms, entry_time_ms) < ?",
-                (int(cutoff_ms),))
-            out["trade_journal"] = int(cur.rowcount or 0)
-        except Exception:                              # noqa: BLE001 — a missing table is not fatal
-            out["trade_journal"] = -1
-        await self._db.commit()
-        return out
+        return {
+            "candles": 0,
+            "signals": 0,
+            "atlas_events": 0,
+            "volume_profiles": 0,
+            "trade_journal": 0,
+        }
 
     async def insert_candle(self, instrument: str, timeframe: str, candle: Candle):
         fp_json = json.dumps({
