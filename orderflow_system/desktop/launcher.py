@@ -57,6 +57,7 @@ def build_app(port: int):
     from orderflow_system.atlas.derivatives import router as derivatives_router
     from orderflow_system.atlas.synthetic import router as synthetic_router
     from orderflow_system.desktop.orders import router as trading_router
+    from orderflow_system.desktop.freyr_bridge import router as freyr_bridge_router
 
     dashboard_app.include_router(router)
     dashboard_app.include_router(atlas_router)
@@ -69,6 +70,7 @@ def build_app(port: int):
     dashboard_app.include_router(derivatives_router)
     dashboard_app.include_router(synthetic_router)
     dashboard_app.include_router(trading_router)
+    dashboard_app.include_router(freyr_bridge_router)
 
     # The repo's NoCacheMiddleware only covers / and /static — extend it to the
     # desktop shell so UI edits are never served stale from the webview cache.
