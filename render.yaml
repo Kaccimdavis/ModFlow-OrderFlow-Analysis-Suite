@@ -12,7 +12,7 @@ services:
     disk:
       name: modflow-state
       mountPath: /data
-      sizeGB: 1
+      sizeGB: 4
     envVars:
       - key: FREYR_MODFLOW_SHARED_SECRET
         generateValue: true
