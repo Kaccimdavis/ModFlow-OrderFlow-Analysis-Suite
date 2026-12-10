@@ -1,7 +1,7 @@
 import unittest
 
 from orderflow_system.config.settings import BiasDirection
-from orderflow_system.data.models import Candle, Side
+from orderflow_system.data.models import Candle, Side, Signal, SignalType, TradePhase, TradeState
 from orderflow_system.signals.aggregator import SignalAggregator
 from orderflow_system.signals.profile_framing import DailyBias, LevelType, QualifiedLevel
 
@@ -94,6 +94,55 @@ class FreyrTradeLevelTests(unittest.TestCase):
         self.assertEqual(snapshot["decision_counts"]["score_below_threshold"], 1)
         self.assertEqual(snapshot["last_decision"]["reason"], "score_below_threshold")
         self.assertEqual(snapshot["thresholds"]["min_rr_ratio"], 1.8)
+
+    def test_sweep_alert_does_not_block_follow_up_absorption_entry(self):
+        engine = SignalAggregator(signal_cooldown_seconds=600)
+        watching = TradeState(
+            instrument="XAUUSDT", direction=Side.BUY,
+            phase=TradePhase.WATCHING, qualified_level=self.buy_level.price,
+        )
+        engine._active_trades["XAUUSDT"] = watching
+        sweep = Signal(
+            timestamp_ms=1, signal_type=SignalType.SWEEP,
+            direction=Side.BUY, price_level=self.buy_level.price, strength=80,
+        )
+        alert = engine.process_signal("XAUUSDT", sweep, None, 2352.0, [], 0.01)
+        self.assertEqual(alert.action, "alert_only")
+        self.assertNotIn("XAUUSDT", engine._last_signal_time)
+
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            poc=2355.0, vah=2360.0, val=2350.0,
+            qualified_levels=[self.buy_level],
+        )
+        absorption = Signal(
+            timestamp_ms=2, signal_type=SignalType.ABSORPTION,
+            direction=Side.BUY, price_level=self.buy_level.price, strength=100,
+        )
+        entry = engine.process_signal(
+            "XAUUSDT", absorption, bias, 2352.0,
+            self.candles(2351.0, 2352.0, 2351.5), 0.01,
+        )
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.action, "enter")
+
+    def test_entry_cooldown_does_not_block_break_even_management(self):
+        engine = SignalAggregator(signal_cooldown_seconds=600)
+        trade = TradeState(
+            instrument="XAUUSDT", direction=Side.BUY,
+            phase=TradePhase.POSITION_OPEN, entry_price=2352.0,
+            stop_loss=2350.0, take_profit=2356.0, break_even_price=2352.0,
+        )
+        engine._active_trades["XAUUSDT"] = trade
+        engine._last_signal_time["XAUUSDT"] = int(__import__("time").time() * 1000)
+        initiative = Signal(
+            timestamp_ms=3, signal_type=SignalType.INITIATIVE,
+            direction=Side.BUY, price_level=2353.0, strength=80,
+        )
+        result = engine.process_signal("XAUUSDT", initiative, None, 2353.0, [], 0.01)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.action, "break_even")
+        self.assertEqual(trade.phase, TradePhase.BREAK_EVEN)
 
     def test_rejects_insufficient_candle_history(self):
         bias = DailyBias(
