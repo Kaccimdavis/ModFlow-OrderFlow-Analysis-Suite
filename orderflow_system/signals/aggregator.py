@@ -75,10 +75,28 @@ class SignalAggregator:
         min_composite_score: float = 60.0,
         signal_cooldown_seconds: float = 60.0,
         price_proximity_pct: float = 0.002,  # 0.2% proximity to qualified level
+        min_rr_ratio: float = 1.0,
     ):
         self.min_composite_score = min_composite_score
         self.signal_cooldown_seconds = signal_cooldown_seconds
         self.price_proximity_pct = price_proximity_pct
+        self.min_rr_ratio = max(0.1, float(min_rr_ratio))
+        self._decision_counts: dict[str, int] = {}
+        self._last_decision: dict[str, object] = {}
+
+    def record_decision(self, reason: str, instrument: str = "XAUUSDT", **details) -> None:
+        """Count entry decisions and rejections so a quiet engine is diagnosable."""
+        key = str(reason or "unknown")[:80]
+        self._decision_counts[key] = self._decision_counts.get(key, 0) + 1
+        self._last_decision = {"timestamp_ms": int(time.time() * 1000), "instrument": instrument, "reason": key,
+                               **{str(k): v for k, v in details.items() if isinstance(v, (str, int, float, bool)) or v is None}}
+
+    def diagnostics_snapshot(self) -> dict[str, object]:
+        return {"decision_counts": dict(self._decision_counts), "last_decision": dict(self._last_decision),
+                "thresholds": {"min_composite_score": float(self.min_composite_score),
+                               "signal_cooldown_seconds": float(self.signal_cooldown_seconds),
+                               "price_proximity_pct": float(self.price_proximity_pct),
+                               "min_rr_ratio": float(self.min_rr_ratio)}}
         self._active_trades: dict[str, TradeState] = {}  # instrument → trade
         self._watched_levels: dict[str, list[QualifiedLevel]] = {}  # instrument → watched levels
         self._last_signal_time: dict[str, int] = {}      # instrument → timestamp_ms
@@ -102,6 +120,7 @@ class SignalAggregator:
         # Cooldown check
         last_ts = self._last_signal_time.get(instrument, 0)
         if now_ms - last_ts < self.signal_cooldown_seconds * 1000:
+            self.record_decision("cooldown", instrument, remaining_ms=int(self.signal_cooldown_seconds * 1000 - (now_ms - last_ts)))
             return None
 
         active_trade = self._active_trades.get(instrument)
@@ -207,9 +226,11 @@ class SignalAggregator:
                 instrument, signal, current_price, recent_candles, now_ms, tick_size
             )
         if signal.signal_type != SignalType.ABSORPTION:
+            self.record_decision("not_entry_trigger", instrument, signal_type=signal.signal_type.value)
             return None  # Absorption and confirmed VWAP rejection trigger new entries
 
         if bias is None or not bias.qualified_levels:
+            self.record_decision("missing_profile_levels", instrument, signal_type=signal.signal_type.value)
             return None
 
         # Find nearest qualified level to current price
@@ -223,10 +244,12 @@ class SignalAggregator:
                 nearest = level
 
         if nearest is None:
+            self.record_decision("no_nearby_level", instrument, price=float(current_price))
             return None  # Not near any qualified level
 
         # Check direction alignment
         if nearest.direction != signal.direction:
+            self.record_decision("level_direction_mismatch", instrument, level_type=nearest.level_type.value)
             return None
 
         # Compute composite score
@@ -241,7 +264,8 @@ class SignalAggregator:
             signal.direction, nearest, bias, current_price, recent_candles, tick_size
         )
         if levels is None:
-            logger.info("[%s] Entry skipped: no valid structural SL/TP at minimum 1R", instrument)
+            self.record_decision("no_valid_structural_target", instrument, required_rr=float(self.min_rr_ratio))
+            logger.info("[%s] Entry skipped: no valid structural SL/TP at minimum %.2fR", instrument, self.min_rr_ratio)
             return None
         sl, tp = levels
 
@@ -274,6 +298,7 @@ class SignalAggregator:
             ),
         )
         self._last_signal_time[instrument] = now_ms
+        self.record_decision("entry_accepted", instrument, signal_type="absorption", score=round(score, 2), rr=round(trade.rr_ratio, 2))
         remember_signal(self._signal_history, agg)
         return agg
 
@@ -288,10 +313,12 @@ class SignalAggregator:
     ) -> Optional[AggregatedSignal]:
         """Publish a confirmed VWAP rejection with a structural stop and fixed 1.8R target."""
         if len(recent_candles) < 14 or not math.isfinite(current_price) or current_price <= 0:
+            self.record_decision("vwap_insufficient_history_or_price", instrument, candle_count=len(recent_candles))
             return None
         rejection_low = float(signal.details.get("rejection_low") or 0.0)
         rejection_high = float(signal.details.get("rejection_high") or 0.0)
         if rejection_low <= 0 or rejection_high < rejection_low:
+            self.record_decision("vwap_invalid_rejection_geometry", instrument)
             return None
         candles = recent_candles[-14:]
         true_ranges = []
@@ -300,6 +327,7 @@ class SignalAggregator:
             true_ranges.append(max(candle.high - candle.low, abs(candle.high - previous_close), abs(candle.low - previous_close)))
         atr = sum(true_ranges) / len(true_ranges)
         if not math.isfinite(atr) or atr <= 0:
+            self.record_decision("vwap_invalid_atr", instrument)
             return None
         buffer = max(atr * 0.15, max(0.0, tick_size) * 2, current_price * 1e-6)
         if signal.direction == Side.BUY:
@@ -307,17 +335,20 @@ class SignalAggregator:
             risk = current_price - stop
             target = current_price + risk * 1.8
             if not (0 < stop < current_price < target):
+                self.record_decision("vwap_invalid_price_levels", instrument, direction="buy")
                 return None
         elif signal.direction == Side.SELL:
             stop = max(rejection_high + buffer, current_price + atr * 0.20)
             risk = stop - current_price
             target = current_price - risk * 1.8
             if not (0 < target < current_price < stop):
+                self.record_decision("vwap_invalid_price_levels", instrument, direction="sell")
                 return None
         else:
             return None
         score = min(100.0, max(0.0, float(signal.strength)))
         if score < self.min_composite_score:
+            self.record_decision("score_below_threshold", instrument, signal_type="vwap", score=round(score, 2), required=float(self.min_composite_score))
             return None
         trade = TradeState(instrument=instrument, direction=signal.direction, qualified_level=signal.price_level)
         trade.advance_to_position(current_price, stop, target)
@@ -335,6 +366,7 @@ class SignalAggregator:
             ),
         )
         self._last_signal_time[instrument] = now_ms
+        self.record_decision("entry_accepted", instrument, signal_type="vwap", score=round(score, 2), rr=round(trade.rr_ratio, 2))
         remember_signal(self._signal_history, agg)
         return agg
 
@@ -371,6 +403,7 @@ class SignalAggregator:
         score = self._compute_composite_score(signal, nearest_level, bias)
 
         if score < self.min_composite_score:
+            self.record_decision("score_below_threshold", instrument, score=round(score, 2), required=float(self.min_composite_score))
             return None
 
         levels = self._compute_sl_tp(
@@ -589,7 +622,7 @@ class SignalAggregator:
         recent_candles: list[Candle],
         tick_size: float = 0.0,
     ) -> Optional[tuple[float, float]]:
-        """Build structure/ATR-based levels and require a real target at >=1R.
+        """Build structure/ATR-based levels and require a real target at the configured R multiple.
 
         The old calculation always used VAH/VAL as the target, even when price had
         already crossed that level. It also used the full value-area width for SL
@@ -645,7 +678,7 @@ class SignalAggregator:
                 float(price) for price in target_prices
                 if price is not None and math.isfinite(float(price)) and float(price) > current_price
             })
-            candidates = [price for price in favourable if (price - current_price) / risk >= 1.0]
+            candidates = [price for price in favourable if (price - current_price) / risk >= self.min_rr_ratio]
             tp = candidates[0] if candidates else None
             valid_order = sl < current_price < (tp or 0)
         else:
@@ -662,7 +695,7 @@ class SignalAggregator:
                 float(price) for price in target_prices
                 if price is not None and math.isfinite(float(price)) and float(price) < current_price
             }, reverse=True)
-            candidates = [price for price in favourable if (current_price - price) / risk >= 1.0]
+            candidates = [price for price in favourable if (current_price - price) / risk >= self.min_rr_ratio]
             tp = candidates[0] if candidates else None
             valid_order = (tp or 0) < current_price < sl
 
@@ -671,7 +704,7 @@ class SignalAggregator:
 
         reward = abs(tp - current_price)
         rr = reward / risk
-        if not math.isfinite(rr) or rr < 1.0:
+        if not math.isfinite(rr) or rr < self.min_rr_ratio:
             return None
 
         # Gold is quoted to cents in the hosted XAUUSDT feed; preserve finer precision
