@@ -138,7 +138,7 @@ class InstrumentPipeline:
         # (persistence + WS broadcast). Wired by OrderflowSystem.
         self._on_candle_closed_callback = None
         self._candle_count: int = 0
-        self._pattern_counts: dict[str, int] = {"absorption": 0, "initiative": 0, "exhaustion": 0, "divergence": 0, "sweep": 0}
+        self._pattern_counts: dict[str, int] = {"absorption": 0, "initiative": 0, "exhaustion": 0, "divergence": 0, "sweep": 0, "vwap": 0}
         self._pattern_candles: int = 0
         self._empty_pattern_candles: int = 0
         self._last_pattern_at_ms: int = 0
@@ -267,6 +267,8 @@ class InstrumentPipeline:
                     vwap_signal.strength = min(95.0, vwap_signal.strength + 10.0)
                 self._last_vwap_signal_bar_ms = vwap_signal.timestamp_ms
                 signals.append(vwap_signal)
+                self._pattern_counts["vwap"] += 1
+                self._last_pattern_at_ms = int(vwap_signal.timestamp_ms)
                 logger.info(f"[{self.symbol}] {vwap_signal}")
 
         # Route signals to the system if callback is set
