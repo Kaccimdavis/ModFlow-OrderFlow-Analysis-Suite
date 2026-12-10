@@ -79,6 +79,19 @@ from orderflow_system.dashboard.app import app as dashboard_app, set_system, ws_
 logger = logging.getLogger("orderflow_system")
 
 
+def _has_measured_profile(pipeline) -> bool:
+    """Return true only when the latest profile is backed by measured footprint data."""
+    try:
+        diagnostics = (getattr(pipeline, "stats", {}) or {}).get("profile_diagnostics", {})
+    except Exception:
+        return False
+    return (
+        isinstance(diagnostics, dict)
+        and diagnostics.get("quality") == "footprint_backed"
+        and diagnostics.get("profile_levels_are_measured") is True
+    )
+
+
 def _freyr_entry_session_open(now: datetime | None = None) -> bool:
     """London or New York weekday session, with DST handled by IANA time zones."""
     current = now or datetime.now(timezone.utc)
@@ -1066,6 +1079,18 @@ class OrderflowSystem:
             and not _freyr_entry_session_open()
         ):
             self.aggregator.record_decision("session_closed", symbol, signal_type=signal.signal_type.value)
+            return
+
+        # Absorption entries rely on qualified profile levels. Never treat candle-range
+        # volume estimates as measured volume-at-price. VWAP entries remain independent.
+        if (
+            os.environ.get("FREYR_MODFLOW_SESSIONS_ONLY") == "1"
+            and symbol == "XAUUSDT"
+            and signal.signal_type == SignalType.ABSORPTION
+            and not _has_measured_profile(pipeline)
+        ):
+            profile_quality = getattr(pipeline, "stats", {}).get("profile_diagnostics", {}).get("quality", "unavailable")
+            self.aggregator.record_decision("profile_not_measured", symbol, quality=str(profile_quality))
             return
 
         # Hosted Freyr mode requires at least 2 of 4 timeframe readings
