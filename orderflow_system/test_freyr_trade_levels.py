@@ -87,6 +87,50 @@ class FreyrTradeLevelTests(unittest.TestCase):
         )
         self.assertIsNone(levels, "a 1.67R target must fail the 1.8R minimum")
 
+    def test_tick_rounding_cannot_reduce_published_rr_below_minimum(self):
+        engine = SignalAggregator(min_rr_ratio=1.8)
+        level = QualifiedLevel(
+            price=2351.12, level_type=LevelType.VAL, direction=Side.BUY, strength=80
+        )
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            poc=2353.0, vah=2353.94, val=2350.0,
+            qualified_levels=[level],
+        )
+        candles = [
+            Candle(
+                timestamp_ms=index * 60_000,
+                open=2352.0, high=2352.2, low=2351.8,
+                close=2352.0, volume=100,
+            )
+            for index in range(20)
+        ]
+        levels = engine._compute_sl_tp(
+            Side.BUY, level, bias, 2352.04, candles, 0.1,
+        )
+        self.assertIsNone(levels, "tick-rounded levels below 1.8R must be rejected")
+
+    def test_normal_absorption_score_rejection_is_counted(self):
+        engine = SignalAggregator(min_composite_score=60)
+        level = QualifiedLevel(
+            price=2351.5, level_type=LevelType.VAL, direction=Side.BUY, strength=20
+        )
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=20,
+            poc=2355.0, vah=2360.0, val=2350.0,
+            qualified_levels=[level],
+        )
+        signal = Signal(
+            timestamp_ms=10, signal_type=SignalType.ABSORPTION,
+            direction=Side.BUY, price_level=level.price, strength=20,
+        )
+        result = engine.process_signal(
+            "XAUUSDT", signal, bias, 2351.5,
+            self.candles(2351.0, 2352.0, 2351.5), 0.01,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(engine.diagnostics_snapshot()["decision_counts"]["score_below_threshold"], 1)
+
     def test_signal_diagnostics_count_rejections(self):
         engine = SignalAggregator(min_rr_ratio=1.8)
         engine.record_decision("score_below_threshold", "XAUUSDT", score=52.0, required=55.0)
