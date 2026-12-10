@@ -904,6 +904,7 @@ def _health_snapshot(request: Request) -> tuple[dict[str, Any], bool, bool]:
         "orderbook_age_ms": market["orderbook_age_ms"],
         "signal_diagnostics": signal_diagnostics,
         "pattern_diagnostics": pattern_diagnostics,
+        "profile_diagnostics": getattr(pipeline, "stats", {}).get("profile_diagnostics", {}),
         "market_data_classification": "Venue gold-perpetual order flow proxy; not the centralized COMEX GC order book.",
         "generated_at": int(time.time() * 1000),
     }
@@ -973,6 +974,7 @@ async def signals(
         "active_trade": _json_value(active_trade) if active_trade is not None else None,
         "signal_diagnostics": engine.aggregator.diagnostics_snapshot(),
         "pattern_diagnostics": pipeline.stats.get("pattern_diagnostics", {}),
+        "profile_diagnostics": pipeline.stats.get("profile_diagnostics", {}),
         "market_data_classification": "Venue gold-perpetual order flow proxy; not the centralized COMEX GC order book.",
         "generated_at": int(time.time() * 1000),
     }, x_freyr_timestamp, x_freyr_nonce)
