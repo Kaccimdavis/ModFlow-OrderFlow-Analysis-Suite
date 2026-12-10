@@ -288,8 +288,18 @@ class InstrumentPipeline:
 
     @property
     def stats(self) -> dict:
+        profiles = getattr(self.profile_framing, "_profile_history", [])
+        latest_profile = profiles[-1] if profiles else None
+        derived_profile_candles = int(getattr(latest_profile, "derived_candles", 0) or 0) if latest_profile else 0
+        profile_diagnostics = {
+            "session_date": getattr(latest_profile, "session_date", None) if latest_profile else None,
+            "derived_candles": derived_profile_candles,
+            "quality": ("derived_or_mixed" if derived_profile_candles else "footprint_backed") if latest_profile else "unavailable",
+            "profile_levels_are_measured": bool(latest_profile is not None and derived_profile_candles == 0),
+        }
         return {
             "symbol": self.symbol,
+            "profile_diagnostics": profile_diagnostics,
             "price": self._current_price,
             "ticks": self._tick_count,
             "candles": self._candle_count,
