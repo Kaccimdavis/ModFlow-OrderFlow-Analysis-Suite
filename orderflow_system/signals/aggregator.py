@@ -83,6 +83,10 @@ class SignalAggregator:
         self.min_rr_ratio = max(0.1, float(min_rr_ratio))
         self._decision_counts: dict[str, int] = {}
         self._last_decision: dict[str, object] = {}
+        self._active_trades: dict[str, TradeState] = {}  # instrument → trade
+        self._watched_levels: dict[str, list[QualifiedLevel]] = {}  # instrument → watched levels
+        self._last_signal_time: dict[str, int] = {}      # instrument → timestamp_ms
+        self._signal_history: list[AggregatedSignal] = []
 
     def record_decision(self, reason: str, instrument: str = "XAUUSDT", **details) -> None:
         """Count entry decisions and rejections so a quiet engine is diagnosable."""
@@ -97,11 +101,6 @@ class SignalAggregator:
                                "signal_cooldown_seconds": float(self.signal_cooldown_seconds),
                                "price_proximity_pct": float(self.price_proximity_pct),
                                "min_rr_ratio": float(self.min_rr_ratio)}}
-        self._active_trades: dict[str, TradeState] = {}  # instrument → trade
-        self._watched_levels: dict[str, list[QualifiedLevel]] = {}  # instrument → watched levels
-        self._last_signal_time: dict[str, int] = {}      # instrument → timestamp_ms
-        self._signal_history: list[AggregatedSignal] = []
-
     def process_signal(
         self,
         instrument: str,
