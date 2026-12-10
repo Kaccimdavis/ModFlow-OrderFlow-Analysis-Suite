@@ -267,6 +267,7 @@ class SignalAggregator:
         score = self._compute_composite_score(signal, nearest, bias)
 
         if score < self.min_composite_score:
+            self.record_decision("score_below_threshold", instrument, score=round(score, 2), required=float(self.min_composite_score))
             return None
 
         # Build levels from local structure and volatility. If no valid structural
@@ -726,6 +727,19 @@ class SignalAggregator:
         if tick_size > 0:
             sl = round(round(sl / tick_size) * tick_size, precision)
             tp = round(round(tp / tick_size) * tick_size, precision)
+
+        # Tick rounding can increase risk and reduce reward. Validate the levels
+        # that will actually be published, not only the unrounded candidates.
+        rounded_risk = current_price - sl if direction == Side.BUY else sl - current_price
+        rounded_reward = tp - current_price if direction == Side.BUY else current_price - tp
+        if (
+            not math.isfinite(rounded_risk)
+            or not math.isfinite(rounded_reward)
+            or rounded_risk <= 0
+            or rounded_reward <= 0
+            or rounded_reward / rounded_risk < self.min_rr_ratio
+        ):
+            return None
         return round(sl, precision), round(tp, precision)
 
     def _find_qualified_level(
