@@ -74,6 +74,27 @@ class FreyrTradeLevelTests(unittest.TestCase):
         )
         self.assertIsNone(levels)
 
+    def test_hosted_minimum_rr_rejects_targets_below_1_8(self):
+        engine = SignalAggregator(min_rr_ratio=1.8)
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            poc=2353.0, vah=2354.0, val=2350.0,
+            qualified_levels=[self.buy_level],
+        )
+        levels = engine._compute_sl_tp(
+            Side.BUY, self.buy_level, bias, 2352.0,
+            self.candles(2351.0, 2352.0, 2351.5), 0.01,
+        )
+        self.assertIsNone(levels, "a 1.67R target must fail the 1.8R minimum")
+
+    def test_signal_diagnostics_count_rejections(self):
+        engine = SignalAggregator(min_rr_ratio=1.8)
+        engine.record_decision("score_below_threshold", "XAUUSDT", score=52.0, required=55.0)
+        snapshot = engine.diagnostics_snapshot()
+        self.assertEqual(snapshot["decision_counts"]["score_below_threshold"], 1)
+        self.assertEqual(snapshot["last_decision"]["reason"], "score_below_threshold")
+        self.assertEqual(snapshot["thresholds"]["min_rr_ratio"], 1.8)
+
     def test_rejects_insufficient_candle_history(self):
         bias = DailyBias(
             date="test", direction=BiasDirection.LONG, confidence=80,
