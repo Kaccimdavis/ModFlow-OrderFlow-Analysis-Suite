@@ -475,6 +475,8 @@ def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSy
         pipeline.candle_builder._max_history = max(pipeline.candle_builder._max_history, ANALYSIS_CANDLE_HISTORY)
     engine.aggregator.min_composite_score = 55.0
     engine.aggregator.signal_cooldown_seconds = 600.0
+    # Gold entries must offer at least 1.8R to the next valid structural target.
+    engine.aggregator.min_rr_ratio = 1.8
     saved_trade = store.load_trade("XAUUSDT")
     if saved_trade:
         engine.aggregator._active_trades["XAUUSDT"] = _restore_trade(saved_trade)
@@ -897,6 +899,8 @@ def _health_snapshot(request: Request) -> tuple[dict[str, Any], bool, bool]:
         "last_candle_at": market["last_candle_at"],
         "candle_age_ms": market["candle_age_ms"],
         "orderbook_age_ms": market["orderbook_age_ms"],
+        "signal_diagnostics": engine.aggregator.diagnostics_snapshot(),
+        "market_data_classification": "Venue gold-perpetual order flow proxy; not the centralized COMEX GC order book.",
         "generated_at": int(time.time() * 1000),
     }
     return payload, live, ready
@@ -963,6 +967,8 @@ async def signals(
         "signals": [_json_value(row) for row in rows],
         "pending_events": [_json_value(row) for row in store.pending_events()],
         "active_trade": _json_value(active_trade) if active_trade is not None else None,
+        "signal_diagnostics": engine.aggregator.diagnostics_snapshot(),
+        "market_data_classification": "Venue gold-perpetual order flow proxy; not the centralized COMEX GC order book.",
         "generated_at": int(time.time() * 1000),
     }, x_freyr_timestamp, x_freyr_nonce)
 
