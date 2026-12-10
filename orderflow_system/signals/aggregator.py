@@ -397,6 +397,7 @@ class SignalAggregator:
         if nearest_level is None:
             # Fall back to original logic
             if signal.direction != trade.direction:
+                self.record_decision("watched_direction_mismatch", instrument)
                 return None
             nearest_level = self._find_qualified_level(bias, trade.qualified_level)
 
@@ -410,7 +411,8 @@ class SignalAggregator:
             signal.direction, nearest_level, bias, current_price, recent_candles, tick_size
         )
         if levels is None:
-            logger.info("[%s] Watched entry skipped: no valid structural SL/TP at minimum 1R", instrument)
+            self.record_decision("no_valid_structural_target", instrument, required_rr=float(self.min_rr_ratio), watched=True)
+            logger.info("[%s] Watched entry skipped: no valid structural SL/TP at minimum %.2fR", instrument, self.min_rr_ratio)
             return None
         sl, tp = levels
 
@@ -436,6 +438,7 @@ class SignalAggregator:
             ),
         )
         self._last_signal_time[instrument] = now_ms
+        self.record_decision("entry_accepted", instrument, signal_type="absorption", score=round(score, 2), rr=round(trade.rr_ratio, 2), watched=True)
         remember_signal(self._signal_history, agg)
         return agg
 
