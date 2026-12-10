@@ -101,6 +101,7 @@ class SignalAggregator:
                                "signal_cooldown_seconds": float(self.signal_cooldown_seconds),
                                "price_proximity_pct": float(self.price_proximity_pct),
                                "min_rr_ratio": float(self.min_rr_ratio)}}
+
     def process_signal(
         self,
         instrument: str,
@@ -116,13 +117,24 @@ class SignalAggregator:
         """
         now_ms = int(time.time() * 1000)
 
-        # Cooldown check
-        last_ts = self._last_signal_time.get(instrument, 0)
-        if now_ms - last_ts < self.signal_cooldown_seconds * 1000:
-            self.record_decision("cooldown", instrument, remaining_ms=int(self.signal_cooldown_seconds * 1000 - (now_ms - last_ts)))
-            return None
-
         active_trade = self._active_trades.get(instrument)
+
+        # Cooldown belongs only to new-entry attempts. It must never suppress
+        # break-even, trailing, exit warnings, or sweep alerts for an existing idea.
+        entry_candidate = (
+            signal.signal_type in (SignalType.ABSORPTION, SignalType.VWAP)
+            and (active_trade is None or active_trade.phase in (TradePhase.CLOSED, TradePhase.WATCHING))
+        )
+        if entry_candidate:
+            last_ts = self._last_signal_time.get(instrument, 0)
+            elapsed_ms = now_ms - last_ts
+            if elapsed_ms < self.signal_cooldown_seconds * 1000:
+                self.record_decision(
+                    "cooldown", instrument,
+                    remaining_ms=int(self.signal_cooldown_seconds * 1000 - elapsed_ms),
+                    signal_type=signal.signal_type.value,
+                )
+                return None
 
         # ── State machine routing ──
 
@@ -466,7 +478,6 @@ class SignalAggregator:
                 f"Move SL to entry {trade.break_even_price:.2f}"
             ),
         )
-        self._last_signal_time[instrument] = now_ms
         remember_signal(self._signal_history, agg)
         return agg
 
@@ -506,7 +517,6 @@ class SignalAggregator:
                 f"Move SL to {trade.trail_stop:.2f}"
             ),
         )
-        self._last_signal_time[instrument] = now_ms
         remember_signal(self._signal_history, agg)
         return agg
 
@@ -541,7 +551,6 @@ class SignalAggregator:
                 f"Strength: {signal.strength:.0f}"
             ),
         )
-        self._last_signal_time[instrument] = now_ms
         remember_signal(self._signal_history, agg)
         return agg
 
@@ -567,7 +576,6 @@ class SignalAggregator:
                 f"Strength: {signal.strength:.0f} — watch for absorption follow-up"
             ),
         )
-        self._last_signal_time[instrument] = now_ms
         remember_signal(self._signal_history, agg)
         return agg
 
