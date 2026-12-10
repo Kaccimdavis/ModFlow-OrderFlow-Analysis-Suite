@@ -138,6 +138,10 @@ class InstrumentPipeline:
         # (persistence + WS broadcast). Wired by OrderflowSystem.
         self._on_candle_closed_callback = None
         self._candle_count: int = 0
+        self._pattern_counts: dict[str, int] = {"absorption": 0, "initiative": 0, "exhaustion": 0, "divergence": 0, "sweep": 0}
+        self._pattern_candles: int = 0
+        self._empty_pattern_candles: int = 0
+        self._last_pattern_at_ms: int = 0
         self._last_vwap_signal_bar_ms: int = 0
 
     async def process_tick(self, tick: Tick):
@@ -162,6 +166,8 @@ class InstrumentPipeline:
                 self.orderbook_tracker, current_candle, fp
             )
             if signal:
+                self._pattern_counts["sweep"] += 1
+                self._last_pattern_at_ms = int(snapshot.timestamp_ms)
                 return signal
         return None
 
@@ -186,12 +192,16 @@ class InstrumentPipeline:
         )
         if abs_signal:
             signals.append(abs_signal)
+            self._pattern_counts["absorption"] += 1
+            self._last_pattern_at_ms = int(candle.timestamp_ms)
             logger.info(f"[{self.symbol}] {abs_signal}")
 
         # Initiative
         init_signal = self.initiative.check_candle(candle, delta, footprint)
         if init_signal:
             signals.append(init_signal)
+            self._pattern_counts["initiative"] += 1
+            self._last_pattern_at_ms = int(candle.timestamp_ms)
             logger.info(f"[{self.symbol}] {init_signal}")
 
         # Exhaustion (needs candle history)
@@ -201,13 +211,22 @@ class InstrumentPipeline:
         )
         if exh_signal:
             signals.append(exh_signal)
+            self._pattern_counts["exhaustion"] += 1
+            self._last_pattern_at_ms = int(candle.timestamp_ms)
             logger.info(f"[{self.symbol}] {exh_signal}")
 
         # Divergence
         div_signal = self.divergence.check_candle(candle, self.delta_engine)
         if div_signal:
             signals.append(div_signal)
+            self._pattern_counts["divergence"] += 1
+            self._last_pattern_at_ms = int(candle.timestamp_ms)
             logger.info(f"[{self.symbol}] {div_signal}")
+
+        if signals:
+            self._pattern_candles += 1
+        else:
+            self._empty_pattern_candles += 1
 
         # VWAP entry logic runs only for the hosted gold instrument. Build strictly completed
         # 15M candles from closed M1 bars; the live VWAP itself is accumulated from actual ticks.
@@ -274,6 +293,13 @@ class InstrumentPipeline:
             "candles": self._candle_count,
             "cum_delta": self.delta_engine.cumulative_delta,
             "late_prints": self.candle_builder.late_prints,
+            "pattern_diagnostics": {
+                "candles_scanned": self._candle_count,
+                "candles_with_pattern": self._pattern_candles,
+                "candles_without_pattern": self._empty_pattern_candles,
+                "detector_hits": dict(self._pattern_counts),
+                "last_pattern_at_ms": self._last_pattern_at_ms or None,
+            },
             # SEC-06/SEC-16: the refused-print counters are system-level — one feed per run, gated
             # before dispatch — gathered in engine.live_status()'s `quality` block, so they
             # deliberately do not appear in this per-pipeline dict.
@@ -1025,6 +1051,7 @@ class OrderflowSystem:
             and signal.signal_type in (SignalType.ABSORPTION, SignalType.VWAP)
             and not _freyr_entry_session_open()
         ):
+            self.aggregator.record_decision("session_closed", symbol, signal_type=signal.signal_type.value)
             return
 
         # Hosted Freyr mode requires at least 2 of 4 timeframe readings
@@ -1043,6 +1070,10 @@ class OrderflowSystem:
                 mtf_alignment["aligned_count"] < 2
                 or mtf_alignment["direction"] != signal.direction.value.lower()
             ):
+                self.aggregator.record_decision("mtf_alignment_rejected", symbol,
+                                                aligned_count=int(mtf_alignment["aligned_count"]),
+                                                direction=str(mtf_alignment["direction"]),
+                                                candidate=signal.direction.value.lower())
                 logger.info(
                     "[%s] Entry candidate held: 2-of-4 timeframe alignment is %s (%s/4), candidate=%s",
                     symbol, mtf_alignment["direction"], mtf_alignment["aligned_count"],
