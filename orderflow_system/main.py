@@ -223,11 +223,6 @@ class InstrumentPipeline:
             self._last_pattern_at_ms = int(candle.timestamp_ms)
             logger.info(f"[{self.symbol}] {div_signal}")
 
-        if signals:
-            self._pattern_candles += 1
-        else:
-            self._empty_pattern_candles += 1
-
         # VWAP entry logic runs only for the hosted gold instrument. Build strictly completed
         # 15M candles from closed M1 bars; the live VWAP itself is accumulated from actual ticks.
         if self.symbol == "XAUUSDT":
@@ -270,6 +265,13 @@ class InstrumentPipeline:
                 self._pattern_counts["vwap"] += 1
                 self._last_pattern_at_ms = int(vwap_signal.timestamp_ms)
                 logger.info(f"[{self.symbol}] {vwap_signal}")
+
+        # Finalize candle-level counts only after all detectors, including VWAP,
+        # have had a chance to append their signals.
+        if signals:
+            self._pattern_candles += 1
+        else:
+            self._empty_pattern_candles += 1
 
         # Route signals to the system if callback is set
         if signals and self._on_signals_callback:
