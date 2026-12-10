@@ -876,6 +876,9 @@ def _health_snapshot(request: Request) -> tuple[dict[str, Any], bool, bool]:
             degraded_reason = "Live trade data is available, but the order book is stale or unavailable."
         else:
             degraded_reason = "Hyperliquid fallback is active."
+    aggregator = getattr(engine, "aggregator", None)
+    signal_diagnostics = aggregator.diagnostics_snapshot() if aggregator is not None else {}
+    pattern_diagnostics = getattr(pipeline, "stats", {}).get("pattern_diagnostics", {})
     payload = {
         "ok": ready,
         "live": live,
@@ -899,8 +902,8 @@ def _health_snapshot(request: Request) -> tuple[dict[str, Any], bool, bool]:
         "last_candle_at": market["last_candle_at"],
         "candle_age_ms": market["candle_age_ms"],
         "orderbook_age_ms": market["orderbook_age_ms"],
-        "signal_diagnostics": engine.aggregator.diagnostics_snapshot(),
-        "pattern_diagnostics": pipeline.stats.get("pattern_diagnostics", {}),
+        "signal_diagnostics": signal_diagnostics,
+        "pattern_diagnostics": pattern_diagnostics,
         "market_data_classification": "Venue gold-perpetual order flow proxy; not the centralized COMEX GC order book.",
         "generated_at": int(time.time() * 1000),
     }
