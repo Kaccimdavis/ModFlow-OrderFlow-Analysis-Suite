@@ -88,11 +88,13 @@ def _has_measured_profile(pipeline) -> bool:
         if not isinstance(profiles, list) or not profiles:
             return False
         latest = profiles[-1]
-        derived_candles = int(getattr(latest, "derived_candles", 0) or 0)
+        derived_candles = int(getattr(latest, "derived_candles", -1) if getattr(latest, "derived_candles", None) is not None else -1)
+        provenance_known = getattr(latest, "provenance_known", False) is True
         total_volume = float(getattr(latest, "total_volume", 0.0) or 0.0)
         volume_at_price = getattr(latest, "volume_at_price", None)
         if (
-            derived_candles != 0
+            not provenance_known
+            or derived_candles != 0
             or not math.isfinite(total_volume)
             or total_volume <= 0
             or not isinstance(volume_at_price, dict)
@@ -332,13 +334,15 @@ class InstrumentPipeline:
             and isinstance(profile_levels, dict)
             and bool(profile_levels)
         )
-        profile_is_measured = bool(has_profile_levels and derived_profile_candles == 0)
+        profile_provenance_known = bool(latest_profile is not None and getattr(latest_profile, "provenance_known", False) is True)
+        profile_is_measured = bool(has_profile_levels and profile_provenance_known and derived_profile_candles == 0)
         profile_diagnostics = {
             "session_date": getattr(latest_profile, "session_date", None) if latest_profile else None,
             "derived_candles": derived_profile_candles,
             "quality": (
                 "unavailable" if not has_profile_levels
                 else "footprint_backed" if profile_is_measured
+                else "unknown_provenance" if not profile_provenance_known
                 else "derived_or_mixed"
             ),
             "profile_levels_are_measured": profile_is_measured,
