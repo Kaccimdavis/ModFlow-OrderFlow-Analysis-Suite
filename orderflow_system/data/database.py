@@ -53,8 +53,12 @@ class Database:
                 await self._db.execute(
                     "ALTER TABLE volume_profiles ADD COLUMN derived_candles INTEGER NOT NULL DEFAULT 0")
                 await self._db.commit()
+            if "provenance_known" not in cols:
+                await self._db.execute(
+                    "ALTER TABLE volume_profiles ADD COLUMN provenance_known INTEGER NOT NULL DEFAULT 0")
+                await self._db.commit()
         except Exception as exc:                       # noqa: BLE001
-            logger.warning("volume_profiles.derived_candles not added: %s", exc)
+            logger.warning("volume_profiles.derived_candles/provenance migration failed: %s", exc)
         # Profiles: a journal row remembers which playbook was active when the trade was taken —
         # the same one-statement migration as above, so "trades under this profile" works on
         # legacy files too ('' = no profile was active at the time).
@@ -129,7 +133,8 @@ class Database:
                 poc_position_pct REAL,
                 lvn_json TEXT,
                 volume_at_price_json TEXT,
-                derived_candles INTEGER NOT NULL DEFAULT 0
+                derived_candles INTEGER NOT NULL DEFAULT 0,
+                provenance_known INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE INDEX IF NOT EXISTS idx_vp_instrument_date
@@ -534,13 +539,13 @@ class Database:
         await self._db.execute(
             "INSERT INTO volume_profiles "
             "(instrument, session_date, poc, vah, val, total_volume, shape, "
-            "poc_position_pct, lvn_json, volume_at_price_json, derived_candles) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "poc_position_pct, lvn_json, volume_at_price_json, derived_candles, provenance_known) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (instrument, vp.session_date, vp.poc, vp.vah, vp.val,
              vp.total_volume, vp.shape, vp.poc_position_pct,
              json.dumps(vp.lvn_levels),
              json.dumps({str(k): v for k, v in vp.volume_at_price.items()}),
-             int(vp.derived_candles or 0)),
+             int(vp.derived_candles or 0), int(bool(vp.provenance_known))),
         )
         await self._db.commit()
 
@@ -552,7 +557,7 @@ class Database:
         # LIMIT then cut across duplicates of a single session.
         cursor = await self._db.execute(
             "SELECT session_date, poc, vah, val, total_volume, shape, "
-            "poc_position_pct, lvn_json, volume_at_price_json, derived_candles "
+            "poc_position_pct, lvn_json, volume_at_price_json, derived_candles, provenance_known "
             "FROM volume_profiles v WHERE instrument = ? AND v.id = ("
             "  SELECT MAX(id) FROM volume_profiles x "
             "  WHERE x.instrument = v.instrument AND x.session_date = v.session_date) "
@@ -569,6 +574,7 @@ class Database:
                 lvn_levels=json.loads(r[7]) if r[7] else [],
                 volume_at_price={float(k): v for k, v in vap_raw.items()},
                 derived_candles=int(r[9] or 0),
+                provenance_known=bool(r[10]),
             ))
         return list(reversed(results))  # Oldest first
 
