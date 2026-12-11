@@ -201,5 +201,43 @@ class FreyrTradeLevelTests(unittest.TestCase):
         self.assertIsNone(levels)
 
 
+
+
+    def test_vwap_entry_requires_a_prequalified_location(self):
+        bias = DailyBias(date="test", direction=BiasDirection.LONG, confidence=80)
+        signal = Signal(
+            timestamp_ms=10, signal_type=SignalType.VWAP,
+            direction=Side.BUY, price_level=2352.0, strength=90,
+            details={"rejection_low": 2351.0, "rejection_high": 2352.2},
+        )
+        result = self.engine.process_signal(
+            "XAUUSDT", signal, bias, 2352.0,
+            self.candles(2351.0, 2352.2, 2352.0), 0.01,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(
+            self.engine.diagnostics_snapshot()["decision_counts"]["vwap_missing_profile_levels"], 1
+        )
+
+    def test_vwap_entry_requires_nearby_level_and_matching_direction(self):
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            qualified_levels=[self.sell_level],
+        )
+        signal = Signal(
+            timestamp_ms=11, signal_type=SignalType.VWAP,
+            direction=Side.BUY, price_level=2352.5, strength=90,
+            details={"rejection_low": 2351.0, "rejection_high": 2352.2},
+        )
+        result = self.engine.process_signal(
+            "XAUUSDT", signal, bias, 2352.5,
+            self.candles(2351.0, 2352.2, 2352.0), 0.01,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(
+            self.engine.diagnostics_snapshot()["decision_counts"]["vwap_level_direction_mismatch"], 1
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
