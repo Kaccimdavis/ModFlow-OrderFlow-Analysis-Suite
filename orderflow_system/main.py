@@ -291,7 +291,7 @@ class InstrumentPipeline:
             if vwap_signal and vwap_signal.timestamp_ms > self._last_vwap_signal_bar_ms:
                 if abs_signal and abs_signal.direction == vwap_signal.direction:
                     vwap_signal.details["absorption_confluence"] = True
-                    vwap_signal.strength = min(95.0, vwap_signal.strength + 10.0)
+                    vwap_signal.strength = min(100.0, vwap_signal.strength + 10.0)
                 self._last_vwap_signal_bar_ms = vwap_signal.timestamp_ms
                 signals.append(vwap_signal)
                 self._pattern_counts["vwap"] += 1
