@@ -72,7 +72,9 @@ class VolumeProfileEngine:
             rounded = round(round(t.price / tick_size) * tick_size, 10)
             volume_at_price[rounded] += t.size
 
-        return self._compute_profile(dict(volume_at_price), session_date)
+        result = self._compute_profile(dict(volume_at_price), session_date)
+        result.provenance_known = True
+        return result
 
     def compute_from_candles(
         self, candles: list[Candle], session_date: str = ""
@@ -116,6 +118,30 @@ class VolumeProfileEngine:
 
         result = self._compute_profile(dict(volume_at_price), session_date)
         result.derived_candles = derived
+        result.provenance_known = True
+        return result
+
+    def compute_from_volume_at_price(
+        self,
+        volume_at_price: dict[float, float],
+        session_date: str = "",
+        derived_candles: int = 0,
+        provenance_known: bool = True,
+    ) -> VolumeProfileResult:
+        """Build a profile from an incrementally accumulated, price-level volume map."""
+        clean: dict[float, float] = {}
+        for raw_price, raw_volume in volume_at_price.items():
+            price = float(raw_price)
+            volume = float(raw_volume)
+            if not math.isfinite(price) or not math.isfinite(volume) or price <= 0 or volume <= 0:
+                continue
+            # Preserve measured footprint prices exactly. The profile's display
+            # tick is a presentation/bucketing preference, not permission to erase
+            # distinct exchange price levels already supplied by the footprint feed.
+            clean[price] = clean.get(price, 0.0) + volume
+        result = self._compute_profile(clean, session_date) if clean else VolumeProfileResult(session_date=session_date)
+        result.derived_candles = max(0, int(derived_candles))
+        result.provenance_known = bool(provenance_known)
         return result
 
     def merge_profiles(
@@ -145,6 +171,7 @@ class VolumeProfileEngine:
         # SEC-14: a composite is only as measured as its inputs — carry the sum of the
         # footprint-less counts so the "derived" label survives the merge.
         result.derived_candles = sum(int(p.derived_candles or 0) for p in profiles)
+        result.provenance_known = all(bool(getattr(p, "provenance_known", False)) for p in profiles)
         return result
 
     def _compute_profile(

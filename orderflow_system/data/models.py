@@ -236,6 +236,9 @@ class VolumeProfileResult:
     #: SEC-14: how many candles had NO footprint — their volume was spread evenly across the
     #: candle's range, so POC/VA/shape read partly fabricated. >0 must be labelled "derived".
     derived_candles: int = 0
+    # True only when the producer explicitly knows how this profile was built.
+    # Legacy database rows default to unknown and must never pass measured-data gates.
+    provenance_known: bool = False
 
     @property
     def derived(self) -> bool:

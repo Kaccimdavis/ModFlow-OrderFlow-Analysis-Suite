@@ -65,6 +65,27 @@ def test_liveness_fails_when_engine_is_stopped():
     assert _payload(response)["live"] is False
 
 
+def _contains_sensitive_key(value, sensitive_keys):
+    if isinstance(value, dict):
+        return any(key in sensitive_keys or _contains_sensitive_key(child, sensitive_keys)
+                   for key, child in value.items())
+    if isinstance(value, list):
+        return any(_contains_sensitive_key(child, sensitive_keys) for child in value)
+    return False
+
+
+def test_public_health_and_readiness_do_not_expose_signal_diagnostics():
+    health_response = asyncio.run(health(_request(age_ms=30_000)))
+    ready_response = asyncio.run(readiness(_request(age_ms=30_000)))
+
+    sensitive_keys = {
+        "signal_diagnostics", "pattern_diagnostics", "profile_diagnostics",
+        "market_data_classification",
+    }
+    assert not _contains_sensitive_key(_payload(health_response), sensitive_keys)
+    assert not _contains_sensitive_key(_payload(ready_response), sensitive_keys)
+
+
 def test_readiness_fails_when_event_store_is_unhealthy():
     response = asyncio.run(readiness(_request(age_ms=30_000, store_healthy=False)))
 

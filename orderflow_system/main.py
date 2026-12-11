@@ -19,6 +19,7 @@ Data Sources:
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 import logging
 import os
@@ -79,6 +80,37 @@ from orderflow_system.dashboard.app import app as dashboard_app, set_system, ws_
 logger = logging.getLogger("orderflow_system")
 
 
+def _has_measured_profile(pipeline) -> bool:
+    """Return true only when a non-empty latest profile has measured footprint data."""
+    try:
+        framing = getattr(pipeline, "profile_framing", None)
+        profiles = getattr(framing, "_profile_history", None)
+        if not isinstance(profiles, list) or not profiles:
+            return False
+        latest = profiles[-1]
+        derived_candles = int(getattr(latest, "derived_candles", -1) if getattr(latest, "derived_candles", None) is not None else -1)
+        provenance_known = getattr(latest, "provenance_known", False) is True
+        total_volume = float(getattr(latest, "total_volume", 0.0) or 0.0)
+        volume_at_price = getattr(latest, "volume_at_price", None)
+        if (
+            not provenance_known
+            or derived_candles != 0
+            or not math.isfinite(total_volume)
+            or total_volume <= 0
+            or not isinstance(volume_at_price, dict)
+            or not volume_at_price
+        ):
+            return False
+        diagnostics = (getattr(pipeline, "stats", {}) or {}).get("profile_diagnostics", {})
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return False
+    return (
+        isinstance(diagnostics, dict)
+        and diagnostics.get("quality") == "footprint_backed"
+        and diagnostics.get("profile_levels_are_measured") is True
+    )
+
+
 def _freyr_entry_session_open(now: datetime | None = None) -> bool:
     """London or New York weekday session, with DST handled by IANA time zones."""
     current = now or datetime.now(timezone.utc)
@@ -127,6 +159,14 @@ class InstrumentPipeline:
 
         # Profile framing
         self.profile_framing = ProfileFramingEngine()
+        # Keep a compact session volume-at-price accumulator. CandleBuilder intentionally
+        # drops old per-candle footprints after 200 bars to bound memory; aggregating here
+        # preserves the full session profile without retaining every footprint dictionary.
+        self._profile_session_date: str = ""
+        self._profile_volume_at_price: dict[float, float] = {}
+        self._profile_derived_candles: int = 0
+        self._profile_coverage_start_ms: int = 0
+        self._profile_last_candle_ms: int = 0
 
         # Current price tracker
         self._current_price: float = 0.0
@@ -138,7 +178,51 @@ class InstrumentPipeline:
         # (persistence + WS broadcast). Wired by OrderflowSystem.
         self._on_candle_closed_callback = None
         self._candle_count: int = 0
+        self._pattern_counts: dict[str, int] = {"absorption": 0, "initiative": 0, "exhaustion": 0, "divergence": 0, "sweep": 0, "vwap": 0}
+        self._pattern_candles: int = 0
+        self._empty_pattern_candles: int = 0
+        self._last_pattern_at_ms: int = 0
         self._last_vwap_signal_bar_ms: int = 0
+
+    def _accumulate_session_profile(self, candle: Candle) -> None:
+        """Accumulate each closed candle's actual footprint into the active session profile."""
+        session_start_hour = int(getattr(runtime_settings, "SESSION_START_HOUR", 0) or 0)
+        _start_ms, _end_ms, session_label = session_window(candle.timestamp_ms, session_start_hour)
+        if session_label != self._profile_session_date:
+            self._profile_session_date = session_label
+            self._profile_volume_at_price = {}
+            self._profile_derived_candles = 0
+            self._profile_coverage_start_ms = int(candle.timestamp_ms)
+        self._profile_last_candle_ms = int(candle.timestamp_ms)
+
+        if candle.footprint:
+            for price, footprint_level in candle.footprint.items():
+                try:
+                    volume = float(footprint_level.total_volume)
+                    price_value = float(price)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(price_value) and price_value > 0 and math.isfinite(volume) and volume > 0:
+                    rounded = round(round(price_value / self.config.tick_size) * self.config.tick_size, 10)
+                    self._profile_volume_at_price[rounded] = self._profile_volume_at_price.get(rounded, 0.0) + volume
+        elif candle.volume > 0:
+            # Preserve the missing-footprint count and use the explicitly derived
+            # fallback only for display/context. The hosted absorption gate rejects it.
+            self._profile_derived_candles += 1
+            derived = self.vp_engine.compute_from_candles([candle], session_date=session_label)
+            for price, volume in derived.volume_at_price.items():
+                self._profile_volume_at_price[price] = self._profile_volume_at_price.get(price, 0.0) + volume
+
+    def build_session_profile(self, session_label: str):
+        """Return the current session profile from accumulated price-level trade volume."""
+        if session_label != self._profile_session_date or not self._profile_volume_at_price:
+            return None
+        return self.vp_engine.compute_from_volume_at_price(
+            self._profile_volume_at_price,
+            session_date=session_label,
+            derived_candles=self._profile_derived_candles,
+            provenance_known=True,
+        )
 
     async def process_tick(self, tick: Tick):
         """Process a single tick through the pipeline."""
@@ -162,6 +246,8 @@ class InstrumentPipeline:
                 self.orderbook_tracker, current_candle, fp
             )
             if signal:
+                self._pattern_counts["sweep"] += 1
+                self._last_pattern_at_ms = int(snapshot.timestamp_ms)
                 return signal
         return None
 
@@ -171,6 +257,7 @@ class InstrumentPipeline:
         This is the main processing pipeline for each candle.
         """
         self._candle_count += 1
+        self._accumulate_session_profile(candle)
         signals: list[Signal] = []
 
         # 1. Compute delta
@@ -186,12 +273,16 @@ class InstrumentPipeline:
         )
         if abs_signal:
             signals.append(abs_signal)
+            self._pattern_counts["absorption"] += 1
+            self._last_pattern_at_ms = int(candle.timestamp_ms)
             logger.info(f"[{self.symbol}] {abs_signal}")
 
         # Initiative
         init_signal = self.initiative.check_candle(candle, delta, footprint)
         if init_signal:
             signals.append(init_signal)
+            self._pattern_counts["initiative"] += 1
+            self._last_pattern_at_ms = int(candle.timestamp_ms)
             logger.info(f"[{self.symbol}] {init_signal}")
 
         # Exhaustion (needs candle history)
@@ -201,12 +292,16 @@ class InstrumentPipeline:
         )
         if exh_signal:
             signals.append(exh_signal)
+            self._pattern_counts["exhaustion"] += 1
+            self._last_pattern_at_ms = int(candle.timestamp_ms)
             logger.info(f"[{self.symbol}] {exh_signal}")
 
         # Divergence
         div_signal = self.divergence.check_candle(candle, self.delta_engine)
         if div_signal:
             signals.append(div_signal)
+            self._pattern_counts["divergence"] += 1
+            self._last_pattern_at_ms = int(candle.timestamp_ms)
             logger.info(f"[{self.symbol}] {div_signal}")
 
         # VWAP entry logic runs only for the hosted gold instrument. Build strictly completed
@@ -245,10 +340,19 @@ class InstrumentPipeline:
             if vwap_signal and vwap_signal.timestamp_ms > self._last_vwap_signal_bar_ms:
                 if abs_signal and abs_signal.direction == vwap_signal.direction:
                     vwap_signal.details["absorption_confluence"] = True
-                    vwap_signal.strength = min(95.0, vwap_signal.strength + 10.0)
+                    vwap_signal.strength = min(100.0, vwap_signal.strength + 10.0)
                 self._last_vwap_signal_bar_ms = vwap_signal.timestamp_ms
                 signals.append(vwap_signal)
+                self._pattern_counts["vwap"] += 1
+                self._last_pattern_at_ms = int(vwap_signal.timestamp_ms)
                 logger.info(f"[{self.symbol}] {vwap_signal}")
+
+        # Finalize candle-level counts only after all detectors, including VWAP,
+        # have had a chance to append their signals.
+        if signals:
+            self._pattern_candles += 1
+        else:
+            self._empty_pattern_candles += 1
 
         # Route signals to the system if callback is set
         if signals and self._on_signals_callback:
@@ -267,13 +371,51 @@ class InstrumentPipeline:
 
     @property
     def stats(self) -> dict:
+        profiles = getattr(self.profile_framing, "_profile_history", [])
+        latest_profile = profiles[-1] if profiles else None
+        derived_profile_candles = int(getattr(latest_profile, "derived_candles", 0) or 0) if latest_profile else 0
+        profile_volume = float(getattr(latest_profile, "total_volume", 0.0) or 0.0) if latest_profile else 0.0
+        profile_levels = getattr(latest_profile, "volume_at_price", {}) if latest_profile else {}
+        has_profile_levels = (
+            latest_profile is not None
+            and math.isfinite(profile_volume)
+            and profile_volume > 0
+            and isinstance(profile_levels, dict)
+            and bool(profile_levels)
+        )
+        profile_provenance_known = bool(latest_profile is not None and getattr(latest_profile, "provenance_known", False) is True)
+        profile_is_measured = bool(has_profile_levels and profile_provenance_known and derived_profile_candles == 0)
+        profile_diagnostics = {
+            "session_date": getattr(latest_profile, "session_date", None) if latest_profile else None,
+            "derived_candles": derived_profile_candles,
+            "quality": (
+                "unavailable" if not has_profile_levels
+                else "footprint_backed" if profile_is_measured
+                else "unknown_provenance" if not profile_provenance_known
+                else "derived_or_mixed"
+            ),
+            "profile_levels_are_measured": profile_is_measured,
+            "coverage_start_ms": self._profile_coverage_start_ms or None,
+            "coverage_minutes": (
+                max(0, int((self._profile_last_candle_ms - self._profile_coverage_start_ms) / 60_000) + 1)
+                if self._profile_coverage_start_ms else 0
+            ),
+        }
         return {
             "symbol": self.symbol,
+            "profile_diagnostics": profile_diagnostics,
             "price": self._current_price,
             "ticks": self._tick_count,
             "candles": self._candle_count,
             "cum_delta": self.delta_engine.cumulative_delta,
             "late_prints": self.candle_builder.late_prints,
+            "pattern_diagnostics": {
+                "candles_scanned": self._candle_count,
+                "candles_with_pattern": self._pattern_candles,
+                "candles_without_pattern": self._empty_pattern_candles,
+                "detector_hits": dict(self._pattern_counts),
+                "last_pattern_at_ms": self._last_pattern_at_ms or None,
+            },
             # SEC-06/SEC-16: the refused-print counters are system-level — one feed per run, gated
             # before dispatch — gathered in engine.live_status()'s `quality` block, so they
             # deliberately do not appear in this per-pipeline dict.
@@ -1025,6 +1167,19 @@ class OrderflowSystem:
             and signal.signal_type in (SignalType.ABSORPTION, SignalType.VWAP)
             and not _freyr_entry_session_open()
         ):
+            self.aggregator.record_decision("session_closed", symbol, signal_type=signal.signal_type.value)
+            return
+
+        # Absorption entries rely on qualified profile levels. Never treat candle-range
+        # volume estimates as measured volume-at-price. VWAP entries remain independent.
+        if (
+            os.environ.get("FREYR_MODFLOW_SESSIONS_ONLY") == "1"
+            and symbol == "XAUUSDT"
+            and signal.signal_type == SignalType.ABSORPTION
+            and not _has_measured_profile(pipeline)
+        ):
+            profile_quality = getattr(pipeline, "stats", {}).get("profile_diagnostics", {}).get("quality", "unavailable")
+            self.aggregator.record_decision("profile_not_measured", symbol, quality=str(profile_quality))
             return
 
         # Hosted Freyr mode requires at least 2 of 4 timeframe readings
@@ -1043,6 +1198,10 @@ class OrderflowSystem:
                 mtf_alignment["aligned_count"] < 2
                 or mtf_alignment["direction"] != signal.direction.value.lower()
             ):
+                self.aggregator.record_decision("mtf_alignment_rejected", symbol,
+                                                aligned_count=int(mtf_alignment["aligned_count"]),
+                                                direction=str(mtf_alignment["direction"]),
+                                                candidate=signal.direction.value.lower())
                 logger.info(
                     "[%s] Entry candidate held: 2-of-4 timeframe alignment is %s (%s/4), candidate=%s",
                     symbol, mtf_alignment["direction"], mtf_alignment["aligned_count"],
@@ -1454,11 +1613,15 @@ class OrderflowSystem:
             now_ms, int(getattr(runtime_settings, "SESSION_START_HOUR", 0) or 0)
         )
 
-        candles = await self.db.get_candles(symbol, "1m", start_ms, now_ms)
-        if len(candles) < 10:
-            return
-
-        vp = pipeline.vp_engine.compute_from_candles(candles, session_date=session_label)
+        # Prefer the streaming footprint accumulator. Re-reading SQL candles loses
+        # their per-price footprint dictionaries and silently turns measured flow into
+        # a candle-range estimate. SQL history remains an explicitly derived fallback.
+        vp = pipeline.build_session_profile(session_label)
+        if vp is None or vp.total_volume <= 0:
+            candles = await self.db.get_candles(symbol, "1m", start_ms, now_ms)
+            if len(candles) < 10:
+                return
+            vp = pipeline.vp_engine.compute_from_candles(candles, session_date=session_label)
 
         if vp.total_volume > 0:
             pipeline.profile_framing.add_profile(vp)

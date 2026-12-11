@@ -475,6 +475,8 @@ def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSy
         pipeline.candle_builder._max_history = max(pipeline.candle_builder._max_history, ANALYSIS_CANDLE_HISTORY)
     engine.aggregator.min_composite_score = 55.0
     engine.aggregator.signal_cooldown_seconds = 600.0
+    # Gold entries must offer at least 1.8R to the next valid structural target.
+    engine.aggregator.min_rr_ratio = 1.8
     saved_trade = store.load_trade("XAUUSDT")
     if saved_trade:
         engine.aggregator._active_trades["XAUUSDT"] = _restore_trade(saved_trade)
@@ -949,6 +951,26 @@ async def signals(
         raise HTTPException(status_code=503, detail="ModFlow event store is unhealthy; publication is blocked")
     rows = store.latest_events(MAX_SIGNAL_ROWS)
     active_trade = engine.aggregator.get_active_trade("XAUUSDT")
+    bias = pipeline.profile_framing.current_bias
+    location_map = None
+    if bias is not None:
+        location_map = {
+            "session_date": bias.date,
+            "direction": bias.direction.value,
+            "profile_shape": bias.profile_shape,
+            "current_price": float(pipeline.current_price),
+            "poc": float(bias.poc),
+            "vah": float(bias.vah),
+            "val": float(bias.val),
+            "levels": [{
+                "price": float(level.price),
+                "level_type": level.level_type.value,
+                "direction": level.direction.value,
+                "strength": float(level.strength),
+                "source_dates": list(level.source_dates),
+                "notes": level.notes,
+            } for level in bias.qualified_levels],
+        }
     return _signed_json_response({
         "ok": True,
         "engine": "modflow",
@@ -963,6 +985,11 @@ async def signals(
         "signals": [_json_value(row) for row in rows],
         "pending_events": [_json_value(row) for row in store.pending_events()],
         "active_trade": _json_value(active_trade) if active_trade is not None else None,
+        "signal_diagnostics": engine.aggregator.diagnostics_snapshot(),
+        "pattern_diagnostics": pipeline.stats.get("pattern_diagnostics", {}),
+        "profile_diagnostics": pipeline.stats.get("profile_diagnostics", {}),
+        "location_map": location_map,
+        "market_data_classification": "Venue gold-perpetual order flow proxy; not the centralized COMEX GC order book.",
         "generated_at": int(time.time() * 1000),
     }, x_freyr_timestamp, x_freyr_nonce)
 

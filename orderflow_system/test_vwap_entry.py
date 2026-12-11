@@ -38,7 +38,7 @@ def test_delta_and_absorption_are_optional_vwap_confluences():
     assert signal.details["absorption_confluence"] is False
 
 
-def test_vwap_signal_reaches_modflow_trade_state_machine_at_1_8r():
+def test_vwap_signal_without_mapped_level_and_flow_confirmation_waits():
     candles = [_candle(i * 60_000, 100.0, 100.6, 99.8, 100.1) for i in range(14)]
     signal = Signal(
         timestamp_ms=1_000_000,
@@ -53,8 +53,6 @@ def test_vwap_signal_reaches_modflow_trade_state_machine_at_1_8r():
         instrument="XAUUSDT", signal=signal, bias=None, current_price=100.8,
         recent_candles=candles, tick_size=0.1,
     )
-    assert result is not None
-    assert result.action == "enter"
-    assert result.direction == Side.SELL
-    assert abs(result.risk_reward - 1.8) < 1e-9
-    assert engine.get_active_trade("XAUUSDT") is not None
+    assert result is None
+    assert engine.get_active_trade("XAUUSDT") is None
+    assert engine.diagnostics_snapshot()["last_decision"]["reason"] == "vwap_flow_unconfirmed"

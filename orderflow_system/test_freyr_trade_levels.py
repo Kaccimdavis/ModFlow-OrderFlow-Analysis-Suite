@@ -1,7 +1,7 @@
 import unittest
 
 from orderflow_system.config.settings import BiasDirection
-from orderflow_system.data.models import Candle, Side
+from orderflow_system.data.models import Candle, Side, Signal, SignalType, TradePhase, TradeState
 from orderflow_system.signals.aggregator import SignalAggregator
 from orderflow_system.signals.profile_framing import DailyBias, LevelType, QualifiedLevel
 
@@ -74,6 +74,120 @@ class FreyrTradeLevelTests(unittest.TestCase):
         )
         self.assertIsNone(levels)
 
+    def test_hosted_minimum_rr_rejects_targets_below_1_8(self):
+        engine = SignalAggregator(min_rr_ratio=1.8)
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            poc=2353.0, vah=2354.0, val=2350.0,
+            qualified_levels=[self.buy_level],
+        )
+        levels = engine._compute_sl_tp(
+            Side.BUY, self.buy_level, bias, 2352.0,
+            self.candles(2351.0, 2352.0, 2351.5), 0.01,
+        )
+        self.assertIsNone(levels, "a 1.67R target must fail the 1.8R minimum")
+
+    def test_tick_rounding_cannot_reduce_published_rr_below_minimum(self):
+        engine = SignalAggregator(min_rr_ratio=1.8)
+        level = QualifiedLevel(
+            price=2351.12, level_type=LevelType.VAL, direction=Side.BUY, strength=80
+        )
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            poc=2353.0, vah=2353.94, val=2350.0,
+            qualified_levels=[level],
+        )
+        candles = [
+            Candle(
+                timestamp_ms=index * 60_000,
+                open=2352.0, high=2352.2, low=2351.8,
+                close=2352.0, volume=100,
+            )
+            for index in range(20)
+        ]
+        levels = engine._compute_sl_tp(
+            Side.BUY, level, bias, 2352.04, candles, 0.1,
+        )
+        self.assertIsNone(levels, "tick-rounded levels below 1.8R must be rejected")
+
+    def test_normal_absorption_score_rejection_is_counted(self):
+        engine = SignalAggregator(min_composite_score=60)
+        level = QualifiedLevel(
+            price=2351.5, level_type=LevelType.VAL, direction=Side.BUY, strength=20
+        )
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=20,
+            poc=2355.0, vah=2360.0, val=2350.0,
+            qualified_levels=[level],
+        )
+        signal = Signal(
+            timestamp_ms=10, signal_type=SignalType.ABSORPTION,
+            direction=Side.BUY, price_level=level.price, strength=20,
+        )
+        result = engine.process_signal(
+            "XAUUSDT", signal, bias, 2351.5,
+            self.candles(2351.0, 2352.0, 2351.5), 0.01,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(engine.diagnostics_snapshot()["decision_counts"]["score_below_threshold"], 1)
+
+    def test_signal_diagnostics_count_rejections(self):
+        engine = SignalAggregator(min_rr_ratio=1.8)
+        engine.record_decision("score_below_threshold", "XAUUSDT", score=52.0, required=55.0)
+        snapshot = engine.diagnostics_snapshot()
+        self.assertEqual(snapshot["decision_counts"]["score_below_threshold"], 1)
+        self.assertEqual(snapshot["last_decision"]["reason"], "score_below_threshold")
+        self.assertEqual(snapshot["thresholds"]["min_rr_ratio"], 1.8)
+
+    def test_sweep_alert_does_not_block_follow_up_absorption_entry(self):
+        engine = SignalAggregator(signal_cooldown_seconds=600)
+        watching = TradeState(
+            instrument="XAUUSDT", direction=Side.BUY,
+            phase=TradePhase.WATCHING, qualified_level=self.buy_level.price,
+        )
+        engine._active_trades["XAUUSDT"] = watching
+        sweep = Signal(
+            timestamp_ms=1, signal_type=SignalType.SWEEP,
+            direction=Side.BUY, price_level=self.buy_level.price, strength=80,
+        )
+        alert = engine.process_signal("XAUUSDT", sweep, None, 2352.0, [], 0.01)
+        self.assertEqual(alert.action, "alert_only")
+        self.assertNotIn("XAUUSDT", engine._last_signal_time)
+
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            poc=2355.0, vah=2360.0, val=2350.0,
+            qualified_levels=[self.buy_level],
+        )
+        absorption = Signal(
+            timestamp_ms=2, signal_type=SignalType.ABSORPTION,
+            direction=Side.BUY, price_level=self.buy_level.price, strength=100,
+        )
+        entry = engine.process_signal(
+            "XAUUSDT", absorption, bias, 2352.0,
+            self.candles(2351.0, 2352.0, 2351.5), 0.01,
+        )
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.action, "enter")
+
+    def test_entry_cooldown_does_not_block_break_even_management(self):
+        engine = SignalAggregator(signal_cooldown_seconds=600)
+        trade = TradeState(
+            instrument="XAUUSDT", direction=Side.BUY,
+            phase=TradePhase.POSITION_OPEN, entry_price=2352.0,
+            stop_loss=2350.0, take_profit=2356.0, break_even_price=2352.0,
+        )
+        engine._active_trades["XAUUSDT"] = trade
+        engine._last_signal_time["XAUUSDT"] = int(__import__("time").time() * 1000)
+        initiative = Signal(
+            timestamp_ms=3, signal_type=SignalType.INITIATIVE,
+            direction=Side.BUY, price_level=2353.0, strength=80,
+        )
+        result = engine.process_signal("XAUUSDT", initiative, None, 2353.0, [], 0.01)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.action, "break_even")
+        self.assertEqual(trade.phase, TradePhase.BREAK_EVEN)
+
     def test_rejects_insufficient_candle_history(self):
         bias = DailyBias(
             date="test", direction=BiasDirection.LONG, confidence=80,
@@ -85,6 +199,88 @@ class FreyrTradeLevelTests(unittest.TestCase):
             self.candles(2351.0, 2352.0, 2351.5)[:5], 0.01,
         )
         self.assertIsNone(levels)
+
+
+
+
+    def test_vwap_entry_requires_a_prequalified_location(self):
+        bias = DailyBias(date="test", direction=BiasDirection.LONG, confidence=80)
+        signal = Signal(
+            timestamp_ms=10, signal_type=SignalType.VWAP,
+            direction=Side.BUY, price_level=2352.0, strength=90,
+            details={"rejection_low": 2351.0, "rejection_high": 2352.2, "delta_flip_confluence": True},
+        )
+        result = self.engine.process_signal(
+            "XAUUSDT", signal, bias, 2352.0,
+            self.candles(2351.0, 2352.2, 2352.0), 0.01,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(
+            self.engine.diagnostics_snapshot()["decision_counts"]["vwap_missing_profile_levels"], 1
+        )
+
+    def test_vwap_entry_requires_nearby_level_and_matching_direction(self):
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            qualified_levels=[self.sell_level],
+        )
+        signal = Signal(
+            timestamp_ms=11, signal_type=SignalType.VWAP,
+            direction=Side.BUY, price_level=2352.5, strength=90,
+            details={"rejection_low": 2351.0, "rejection_high": 2352.2, "delta_flip_confluence": True},
+        )
+        result = self.engine.process_signal(
+            "XAUUSDT", signal, bias, 2352.5,
+            self.candles(2351.0, 2352.2, 2352.0), 0.01,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(
+            self.engine.diagnostics_snapshot()["decision_counts"]["vwap_level_direction_mismatch"], 1
+        )
+
+
+
+
+    def test_vwap_entry_at_matching_qualified_level_is_green(self):
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            qualified_levels=[self.buy_level],
+        )
+        signal = Signal(
+            timestamp_ms=12, signal_type=SignalType.VWAP,
+            direction=Side.BUY, price_level=2352.0, strength=90,
+            details={"rejection_low": 2351.0, "rejection_high": 2352.2, "delta_flip_confluence": True},
+        )
+        result = self.engine.process_signal(
+            "XAUUSDT", signal, bias, 2352.0,
+            self.candles(2351.0, 2352.2, 2352.0), 0.01,
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result.action, "enter")
+        self.assertEqual(signal.details["location_status"], "GREEN")
+        self.assertEqual(signal.details["location_level_type"], "val")
+
+
+
+
+    def test_vwap_without_delta_flip_or_absorption_remains_amber(self):
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            qualified_levels=[self.buy_level],
+        )
+        signal = Signal(
+            timestamp_ms=13, signal_type=SignalType.VWAP,
+            direction=Side.BUY, price_level=2352.0, strength=90,
+            details={"rejection_low": 2351.0, "rejection_high": 2352.2},
+        )
+        result = self.engine.process_signal(
+            "XAUUSDT", signal, bias, 2352.0,
+            self.candles(2351.0, 2352.2, 2352.0), 0.01,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(
+            self.engine.diagnostics_snapshot()["decision_counts"]["vwap_flow_unconfirmed"], 1
+        )
 
 
 if __name__ == "__main__":
