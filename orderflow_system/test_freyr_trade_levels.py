@@ -239,5 +239,27 @@ class FreyrTradeLevelTests(unittest.TestCase):
         )
 
 
+
+
+    def test_vwap_entry_at_matching_qualified_level_is_green(self):
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            qualified_levels=[self.buy_level],
+        )
+        signal = Signal(
+            timestamp_ms=12, signal_type=SignalType.VWAP,
+            direction=Side.BUY, price_level=2352.0, strength=90,
+            details={"rejection_low": 2351.0, "rejection_high": 2352.2},
+        )
+        result = self.engine.process_signal(
+            "XAUUSDT", signal, bias, 2352.0,
+            self.candles(2351.0, 2352.2, 2352.0), 0.01,
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result.action, "enter")
+        self.assertEqual(signal.details["location_status"], "GREEN")
+        self.assertEqual(signal.details["location_level_type"], "val")
+
+
 if __name__ == "__main__":
     unittest.main()
