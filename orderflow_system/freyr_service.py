@@ -961,8 +961,8 @@ async def signals(
         request.app.state.last_signal_diagnostic_log_ms = diagnostic_now_ms
         pipeline_stats = pipeline.stats
         logger.warning(
-            "ModFlow live signal diagnostics",
-            extra={
+            "ModFlow live signal diagnostics %s",
+            json.dumps({
                 "symbol": "XAUUSDT",
                 "source": request.app.state.market_source,
                 "operating_mode": _operating_mode(request.app.state.data_source, market),
@@ -977,7 +977,7 @@ async def signals(
                 "qualified_levels": len(bias.qualified_levels) if bias is not None else 0,
                 "stored_events": len(rows),
                 "active_trade": active_trade is not None,
-            },
+            }, separators=(",", ":")),
         )
     location_map = None
     if bias is not None:
