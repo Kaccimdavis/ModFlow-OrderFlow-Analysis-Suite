@@ -159,6 +159,14 @@ class InstrumentPipeline:
 
         # Profile framing
         self.profile_framing = ProfileFramingEngine()
+        # Keep a compact session volume-at-price accumulator. CandleBuilder intentionally
+        # drops old per-candle footprints after 200 bars to bound memory; aggregating here
+        # preserves the full session profile without retaining every footprint dictionary.
+        self._profile_session_date: str = ""
+        self._profile_volume_at_price: dict[float, float] = {}
+        self._profile_derived_candles: int = 0
+        self._profile_coverage_start_ms: int = 0
+        self._profile_last_candle_ms: int = 0
 
         # Current price tracker
         self._current_price: float = 0.0
@@ -175,6 +183,46 @@ class InstrumentPipeline:
         self._empty_pattern_candles: int = 0
         self._last_pattern_at_ms: int = 0
         self._last_vwap_signal_bar_ms: int = 0
+
+    def _accumulate_session_profile(self, candle: Candle) -> None:
+        """Accumulate each closed candle's actual footprint into the active session profile."""
+        session_start_hour = int(getattr(runtime_settings, "SESSION_START_HOUR", 0) or 0)
+        _start_ms, _end_ms, session_label = session_window(candle.timestamp_ms, session_start_hour)
+        if session_label != self._profile_session_date:
+            self._profile_session_date = session_label
+            self._profile_volume_at_price = {}
+            self._profile_derived_candles = 0
+            self._profile_coverage_start_ms = int(candle.timestamp_ms)
+        self._profile_last_candle_ms = int(candle.timestamp_ms)
+
+        if candle.footprint:
+            for price, footprint_level in candle.footprint.items():
+                try:
+                    volume = float(footprint_level.total_volume)
+                    price_value = float(price)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(price_value) and price_value > 0 and math.isfinite(volume) and volume > 0:
+                    rounded = round(round(price_value / self.config.tick_size) * self.config.tick_size, 10)
+                    self._profile_volume_at_price[rounded] = self._profile_volume_at_price.get(rounded, 0.0) + volume
+        elif candle.volume > 0:
+            # Preserve the missing-footprint count and use the explicitly derived
+            # fallback only for display/context. The hosted absorption gate rejects it.
+            self._profile_derived_candles += 1
+            derived = self.vp_engine.compute_from_candles([candle], session_date=session_label)
+            for price, volume in derived.volume_at_price.items():
+                self._profile_volume_at_price[price] = self._profile_volume_at_price.get(price, 0.0) + volume
+
+    def build_session_profile(self, session_label: str):
+        """Return the current session profile from accumulated price-level trade volume."""
+        if session_label != self._profile_session_date or not self._profile_volume_at_price:
+            return None
+        return self.vp_engine.compute_from_volume_at_price(
+            self._profile_volume_at_price,
+            session_date=session_label,
+            derived_candles=self._profile_derived_candles,
+            provenance_known=True,
+        )
 
     async def process_tick(self, tick: Tick):
         """Process a single tick through the pipeline."""
@@ -209,6 +257,7 @@ class InstrumentPipeline:
         This is the main processing pipeline for each candle.
         """
         self._candle_count += 1
+        self._accumulate_session_profile(candle)
         signals: list[Signal] = []
 
         # 1. Compute delta
@@ -346,6 +395,11 @@ class InstrumentPipeline:
                 else "derived_or_mixed"
             ),
             "profile_levels_are_measured": profile_is_measured,
+            "coverage_start_ms": self._profile_coverage_start_ms or None,
+            "coverage_minutes": (
+                max(0, int((self._profile_last_candle_ms - self._profile_coverage_start_ms) / 60_000) + 1)
+                if self._profile_coverage_start_ms else 0
+            ),
         }
         return {
             "symbol": self.symbol,
@@ -1559,11 +1613,15 @@ class OrderflowSystem:
             now_ms, int(getattr(runtime_settings, "SESSION_START_HOUR", 0) or 0)
         )
 
-        candles = await self.db.get_candles(symbol, "1m", start_ms, now_ms)
-        if len(candles) < 10:
-            return
-
-        vp = pipeline.vp_engine.compute_from_candles(candles, session_date=session_label)
+        # Prefer the streaming footprint accumulator. Re-reading SQL candles loses
+        # their per-price footprint dictionaries and silently turns measured flow into
+        # a candle-range estimate. SQL history remains an explicitly derived fallback.
+        vp = pipeline.build_session_profile(session_label)
+        if vp is None or vp.total_volume <= 0:
+            candles = await self.db.get_candles(symbol, "1m", start_ms, now_ms)
+            if len(candles) < 10:
+                return
+            vp = pipeline.vp_engine.compute_from_candles(candles, session_date=session_label)
 
         if vp.total_volume > 0:
             pipeline.profile_framing.add_profile(vp)
