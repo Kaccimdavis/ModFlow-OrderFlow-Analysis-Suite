@@ -313,7 +313,7 @@ class SignalAggregator:
                     "level_confirmation_" + verdict.lower(), instrument,
                     level_type=nearest.level_type.value,
                     level_price=float(nearest.price),
-                    reason=verdict_reason,
+                    confirmation_reason=verdict_reason,
                 )
                 return None
             return self._handle_vwap_entry(
@@ -358,7 +358,7 @@ class SignalAggregator:
                 "level_confirmation_" + verdict.lower(), instrument,
                 level_type=nearest.level_type.value,
                 level_price=float(nearest.price),
-                reason=verdict_reason,
+                confirmation_reason=verdict_reason,
             )
             return None
 
