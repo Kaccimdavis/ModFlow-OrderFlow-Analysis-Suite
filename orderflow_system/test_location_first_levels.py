@@ -1,5 +1,7 @@
 import unittest
 
+from orderflow_system.analytics.volume_profile import VolumeProfileEngine
+from orderflow_system.config.settings import get_gold_config
 from orderflow_system.data.models import VolumeProfileResult
 from orderflow_system.data.models import Side
 from orderflow_system.signals.profile_framing import LevelType, ProfileFramingEngine
@@ -74,6 +76,33 @@ class LocationFirstLevelTests(unittest.TestCase):
         virgin = [level for level in bias.qualified_levels if level.level_type == LevelType.VIRGIN_POC]
 
         self.assertEqual(virgin, [])
+
+
+
+    def test_incremental_volume_map_preserves_measured_provenance(self):
+        engine = VolumeProfileEngine(get_gold_config().volume_profile)
+        profile = engine.compute_from_volume_at_price(
+            {100.0: 12.0, 100.1: 30.0, 100.2: 18.0},
+            session_date="2026-12-11",
+            derived_candles=0,
+            provenance_known=True,
+        )
+
+        self.assertGreater(profile.total_volume, 0)
+        self.assertTrue(profile.provenance_known)
+        self.assertEqual(profile.derived_candles, 0)
+
+    def test_incremental_volume_map_retains_derived_candle_warning(self):
+        engine = VolumeProfileEngine(get_gold_config().volume_profile)
+        profile = engine.compute_from_volume_at_price(
+            {100.0: 12.0, 100.1: 30.0, 100.2: 18.0},
+            session_date="2026-12-11",
+            derived_candles=1,
+            provenance_known=True,
+        )
+
+        self.assertTrue(profile.provenance_known)
+        self.assertEqual(profile.derived_candles, 1)
 
 
 if __name__ == "__main__":
