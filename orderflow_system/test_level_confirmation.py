@@ -1,6 +1,6 @@
 from orderflow_system.data.models import Candle, Signal, SignalType, Side
-from orderflow_system.signals.aggregator import evaluate_level_confirmation
-from orderflow_system.signals.profile_framing import LevelType, QualifiedLevel
+from orderflow_system.signals.aggregator import SignalAggregator, evaluate_level_confirmation
+from orderflow_system.signals.profile_framing import DailyBias, LevelType, QualifiedLevel
 
 
 def _level(direction=Side.BUY):
@@ -74,3 +74,26 @@ def test_unconfirmed_vwap_waits():
         _level(), _signal(), [_candle(100.0)], 0.1
     )
     assert verdict == "WAIT"
+
+
+
+def test_veto_decision_is_recorded_without_raising():
+    level = _level(Side.BUY)
+    bias = DailyBias(date="2026-12-11", qualified_levels=[level])
+    signal = _signal(
+        Side.BUY,
+        details={"delta_flip_confluence": True},
+    )
+    engine = SignalAggregator()
+    result = engine.process_signal(
+        instrument="XAUUSDT",
+        signal=signal,
+        bias=bias,
+        current_price=100.0,
+        recent_candles=[_candle(99.7), _candle(99.6)],
+        tick_size=0.1,
+    )
+    assert result is None
+    decision = engine.diagnostics_snapshot()["last_decision"]
+    assert decision["reason"] == "level_confirmation_veto"
+    assert "below support" in decision["confirmation_reason"]
