@@ -208,7 +208,7 @@ class FreyrTradeLevelTests(unittest.TestCase):
         signal = Signal(
             timestamp_ms=10, signal_type=SignalType.VWAP,
             direction=Side.BUY, price_level=2352.0, strength=90,
-            details={"rejection_low": 2351.0, "rejection_high": 2352.2},
+            details={"rejection_low": 2351.0, "rejection_high": 2352.2, "delta_flip_confluence": True},
         )
         result = self.engine.process_signal(
             "XAUUSDT", signal, bias, 2352.0,
@@ -227,7 +227,7 @@ class FreyrTradeLevelTests(unittest.TestCase):
         signal = Signal(
             timestamp_ms=11, signal_type=SignalType.VWAP,
             direction=Side.BUY, price_level=2352.5, strength=90,
-            details={"rejection_low": 2351.0, "rejection_high": 2352.2},
+            details={"rejection_low": 2351.0, "rejection_high": 2352.2, "delta_flip_confluence": True},
         )
         result = self.engine.process_signal(
             "XAUUSDT", signal, bias, 2352.5,
@@ -249,7 +249,7 @@ class FreyrTradeLevelTests(unittest.TestCase):
         signal = Signal(
             timestamp_ms=12, signal_type=SignalType.VWAP,
             direction=Side.BUY, price_level=2352.0, strength=90,
-            details={"rejection_low": 2351.0, "rejection_high": 2352.2},
+            details={"rejection_low": 2351.0, "rejection_high": 2352.2, "delta_flip_confluence": True},
         )
         result = self.engine.process_signal(
             "XAUUSDT", signal, bias, 2352.0,
@@ -259,6 +259,28 @@ class FreyrTradeLevelTests(unittest.TestCase):
         self.assertEqual(result.action, "enter")
         self.assertEqual(signal.details["location_status"], "GREEN")
         self.assertEqual(signal.details["location_level_type"], "val")
+
+
+
+
+    def test_vwap_without_delta_flip_or_absorption_remains_amber(self):
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            qualified_levels=[self.buy_level],
+        )
+        signal = Signal(
+            timestamp_ms=13, signal_type=SignalType.VWAP,
+            direction=Side.BUY, price_level=2352.0, strength=90,
+            details={"rejection_low": 2351.0, "rejection_high": 2352.2},
+        )
+        result = self.engine.process_signal(
+            "XAUUSDT", signal, bias, 2352.0,
+            self.candles(2351.0, 2352.2, 2352.0), 0.01,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(
+            self.engine.diagnostics_snapshot()["decision_counts"]["vwap_flow_unconfirmed"], 1
+        )
 
 
 if __name__ == "__main__":
