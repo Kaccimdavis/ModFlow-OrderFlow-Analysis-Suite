@@ -65,7 +65,9 @@ def evaluate_timeframe_alignment(candles: list[Any], now_ms: int | None = None) 
 
     buy = sum(item["direction"] == "buy" for item in readings.values())
     sell = sum(item["direction"] == "sell" for item in readings.values())
-    direction = "buy" if buy >= 3 else "sell" if sell >= 3 else "neutral"
+    # The hosted rule is deliberately 2-of-4, not unanimity or 3-of-4.
+    # A tie (2 buy / 2 sell) is neutral because there is no directional majority.
+    direction = "buy" if buy >= 2 and buy > sell else "sell" if sell >= 2 and sell > buy else "neutral"
     return {
         "direction": direction,
         "aligned_count": max(buy, sell) if direction != "neutral" else 0,
