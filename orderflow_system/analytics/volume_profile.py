@@ -72,7 +72,9 @@ class VolumeProfileEngine:
             rounded = round(round(t.price / tick_size) * tick_size, 10)
             volume_at_price[rounded] += t.size
 
-        return self._compute_profile(dict(volume_at_price), session_date)
+        result = self._compute_profile(dict(volume_at_price), session_date)
+        result.provenance_known = True
+        return result
 
     def compute_from_candles(
         self, candles: list[Candle], session_date: str = ""
@@ -116,6 +118,7 @@ class VolumeProfileEngine:
 
         result = self._compute_profile(dict(volume_at_price), session_date)
         result.derived_candles = derived
+        result.provenance_known = True
         return result
 
     def merge_profiles(
@@ -145,6 +148,7 @@ class VolumeProfileEngine:
         # SEC-14: a composite is only as measured as its inputs — carry the sum of the
         # footprint-less counts so the "derived" label survives the merge.
         result.derived_candles = sum(int(p.derived_candles or 0) for p in profiles)
+        result.provenance_known = all(bool(getattr(p, "provenance_known", False)) for p in profiles)
         return result
 
     def _compute_profile(
