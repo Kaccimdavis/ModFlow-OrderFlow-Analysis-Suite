@@ -287,6 +287,50 @@ class ProfileFramingEngine:
                         level.source_dates.append(prev.session_date)
                         level.notes += " | Confluent with previous day"
 
+        # A prior-session POC remains a naked POC only while no later
+        # profile traded through that price. Require known, footprint-backed
+        # provenance throughout; candle-derived volume must never create a
+        # supposedly measured auction reference.
+        if len(self._profile_history) >= 2:
+            for index, prior in enumerate(self._profile_history[:-1]):
+                if (
+                    prior.poc <= 0
+                    or not prior.volume_at_price
+                    or prior.provenance_known is not True
+                    or prior.derived_candles != 0
+                ):
+                    continue
+                later_profiles = self._profile_history[index + 1:]
+                reliable_later = [
+                    profile for profile in later_profiles
+                    if profile.provenance_known is True
+                    and profile.derived_candles == 0
+                    and bool(profile.volume_at_price)
+                ]
+                # An unknown or derived intervening session makes the test
+                # inconclusive, so fail closed rather than label the POC virgin.
+                if len(reliable_later) != len(later_profiles):
+                    continue
+                touched = any(
+                    min(profile.volume_at_price) <= prior.poc <= max(profile.volume_at_price)
+                    for profile in reliable_later
+                )
+                if touched:
+                    continue
+                direction = (
+                    Side.BUY if current_price > 0 and current_price < prior.poc
+                    else Side.SELL if current_price > prior.poc
+                    else val_dir
+                )
+                levels.append(QualifiedLevel(
+                    price=prior.poc,
+                    level_type=LevelType.VIRGIN_POC,
+                    direction=direction,
+                    strength=65,
+                    source_dates=[prior.session_date],
+                    notes="Unretested prior-session POC; directional magnet, require live flow confirmation",
+                ))
+
         bias.qualified_levels = levels
 
     def _try_merge_profiles(self, bias: DailyBias):
