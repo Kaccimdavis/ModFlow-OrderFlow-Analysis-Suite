@@ -322,11 +322,25 @@ class InstrumentPipeline:
         profiles = getattr(self.profile_framing, "_profile_history", [])
         latest_profile = profiles[-1] if profiles else None
         derived_profile_candles = int(getattr(latest_profile, "derived_candles", 0) or 0) if latest_profile else 0
+        profile_volume = float(getattr(latest_profile, "total_volume", 0.0) or 0.0) if latest_profile else 0.0
+        profile_levels = getattr(latest_profile, "volume_at_price", {}) if latest_profile else {}
+        has_profile_levels = (
+            latest_profile is not None
+            and math.isfinite(profile_volume)
+            and profile_volume > 0
+            and isinstance(profile_levels, dict)
+            and bool(profile_levels)
+        )
+        profile_is_measured = bool(has_profile_levels and derived_profile_candles == 0)
         profile_diagnostics = {
             "session_date": getattr(latest_profile, "session_date", None) if latest_profile else None,
             "derived_candles": derived_profile_candles,
-            "quality": ("derived_or_mixed" if derived_profile_candles else "footprint_backed") if latest_profile else "unavailable",
-            "profile_levels_are_measured": bool(latest_profile is not None and derived_profile_candles == 0),
+            "quality": (
+                "unavailable" if not has_profile_levels
+                else "footprint_backed" if profile_is_measured
+                else "derived_or_mixed"
+            ),
+            "profile_levels_are_measured": profile_is_measured,
         }
         return {
             "symbol": self.symbol,
