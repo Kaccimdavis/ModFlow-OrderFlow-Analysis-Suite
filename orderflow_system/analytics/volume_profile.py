@@ -135,8 +135,10 @@ class VolumeProfileEngine:
             volume = float(raw_volume)
             if not math.isfinite(price) or not math.isfinite(volume) or price <= 0 or volume <= 0:
                 continue
-            rounded = round(round(price / self.config.tick_size) * self.config.tick_size, 10)
-            clean[rounded] = clean.get(rounded, 0.0) + volume
+            # Preserve measured footprint prices exactly. The profile's display
+            # tick is a presentation/bucketing preference, not permission to erase
+            # distinct exchange price levels already supplied by the footprint feed.
+            clean[price] = clean.get(price, 0.0) + volume
         result = self._compute_profile(clean, session_date) if clean else VolumeProfileResult(session_date=session_date)
         result.derived_candles = max(0, int(derived_candles))
         result.provenance_known = bool(provenance_known)
