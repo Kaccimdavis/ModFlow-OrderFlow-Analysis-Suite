@@ -952,6 +952,33 @@ async def signals(
     rows = store.latest_events(MAX_SIGNAL_ROWS)
     active_trade = engine.aggregator.get_active_trade("XAUUSDT")
     bias = pipeline.profile_framing.current_bias
+
+    # Rate-limited production diagnostics make a quiet engine explainable without
+    # flooding logs or changing any entry/publication decision.
+    diagnostic_now_ms = int(time.time() * 1000)
+    last_diagnostic_ms = int(getattr(request.app.state, "last_signal_diagnostic_log_ms", 0) or 0)
+    if diagnostic_now_ms - last_diagnostic_ms >= 60_000:
+        request.app.state.last_signal_diagnostic_log_ms = diagnostic_now_ms
+        pipeline_stats = pipeline.stats
+        logger.info(
+            "ModFlow live signal diagnostics",
+            extra={
+                "symbol": "XAUUSDT",
+                "source": request.app.state.market_source,
+                "operating_mode": _operating_mode(request.app.state.data_source, market),
+                "trade_fresh": market["trade_fresh"],
+                "tick_age_ms": market["tick_age_ms"],
+                "orderbook_fresh": market["orderbook_fresh"],
+                "ticks": pipeline_stats.get("ticks", 0),
+                "candles": pipeline_stats.get("candles", 0),
+                "pattern_diagnostics": pipeline_stats.get("pattern_diagnostics", {}),
+                "profile_diagnostics": pipeline_stats.get("profile_diagnostics", {}),
+                "signal_diagnostics": engine.aggregator.diagnostics_snapshot(),
+                "qualified_levels": len(bias.qualified_levels) if bias is not None else 0,
+                "stored_events": len(rows),
+                "active_trade": active_trade is not None,
+            },
+        )
     location_map = None
     if bias is not None:
         location_map = {
