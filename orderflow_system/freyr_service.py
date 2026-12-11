@@ -958,6 +958,7 @@ async def signals(
             "session_date": bias.date,
             "direction": bias.direction.value,
             "profile_shape": bias.profile_shape,
+            "current_price": float(pipeline.current_price),
             "poc": float(bias.poc),
             "vah": float(bias.vah),
             "val": float(bias.val),
