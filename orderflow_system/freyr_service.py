@@ -960,7 +960,7 @@ async def signals(
     if diagnostic_now_ms - last_diagnostic_ms >= 60_000:
         request.app.state.last_signal_diagnostic_log_ms = diagnostic_now_ms
         pipeline_stats = pipeline.stats
-        logger.info(
+        logger.warning(
             "ModFlow live signal diagnostics",
             extra={
                 "symbol": "XAUUSDT",
