@@ -233,6 +233,15 @@ class SignalAggregator:
     ) -> Optional[AggregatedSignal]:
         """Check if a new signal qualifies for entry at a profile level."""
         if signal.signal_type == SignalType.VWAP:
+            # A VWAP candle pattern without a live order-flow confirmation is AMBER,
+            # not GREEN. Require a same-direction delta flip or absorption at the setup.
+            flow_confirmed = (
+                signal.details.get("delta_flip_confluence") is True
+                or signal.details.get("absorption_confluence") is True
+            )
+            if not flow_confirmed:
+                self.record_decision("vwap_flow_unconfirmed", instrument, setup=signal.details.get("setup", "unknown"))
+                return None
             # Location is the first gate: a VWAP rejection is not an entry by itself.
             # It must occur at a pre-qualified auction level and agree with that
             # level's expected direction before risk construction is allowed.
