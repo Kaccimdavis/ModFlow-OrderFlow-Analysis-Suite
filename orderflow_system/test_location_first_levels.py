@@ -110,8 +110,9 @@ class LocationFirstLevelTests(unittest.TestCase):
     def test_pipeline_accumulates_actual_footprint_beyond_candle_retention_window(self):
         pipeline = InstrumentPipeline(get_gold_config())
         start = int(datetime(2026, 12, 11, 0, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        step = pipeline.config.tick_size
         for index in range(250):
-            price = 2300.0 + index * 0.01
+            price = 2300.0 + index * step
             candle = Candle(
                 timestamp_ms=start + index * 60_000,
                 open=price, high=price + 0.01, low=price - 0.01, close=price,
