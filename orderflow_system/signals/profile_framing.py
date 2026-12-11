@@ -93,7 +93,13 @@ class ProfileFramingEngine:
         # key = 'vah_zone' or 'val_zone', value = list of dates that rejected
 
     def add_profile(self, profile: VolumeProfileResult):
-        """Add a daily profile to history."""
+        """Upsert one profile per session date; intraday refreshes are not new sessions."""
+        session_date = str(profile.session_date or "")
+        if session_date:
+            for index, existing in enumerate(self._profile_history):
+                if str(existing.session_date or "") == session_date:
+                    self._profile_history[index] = profile
+                    return
         self._profile_history.append(profile)
         if len(self._profile_history) > self._max_history:
             self._profile_history = self._profile_history[-self._max_history:]
