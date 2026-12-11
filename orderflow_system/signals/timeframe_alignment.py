@@ -65,9 +65,15 @@ def evaluate_timeframe_alignment(candles: list[Any], now_ms: int | None = None) 
 
     buy = sum(item["direction"] == "buy" for item in readings.values())
     sell = sum(item["direction"] == "sell" for item in readings.values())
-    # The hosted rule is deliberately 2-of-4, not unanimity or 3-of-4.
+    # All four readings must have enough completed bars to be meaningful.
+    # Once available, only 2 of 4 need to align; the other two may disagree or be neutral.
     # A tie (2 buy / 2 sell) is neutral because there is no directional majority.
-    direction = "buy" if buy >= 2 and buy > sell else "sell" if sell >= 2 and sell > buy else "neutral"
+    history_complete = all(item["bars"] >= MIN_TREND_BARS for item in readings.values())
+    direction = (
+        "buy" if history_complete and buy >= 2 and buy > sell
+        else "sell" if history_complete and sell >= 2 and sell > buy
+        else "neutral"
+    )
     return {
         "direction": direction,
         "aligned_count": max(buy, sell) if direction != "neutral" else 0,
