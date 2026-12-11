@@ -121,6 +121,27 @@ class VolumeProfileEngine:
         result.provenance_known = True
         return result
 
+    def compute_from_volume_at_price(
+        self,
+        volume_at_price: dict[float, float],
+        session_date: str = "",
+        derived_candles: int = 0,
+        provenance_known: bool = True,
+    ) -> VolumeProfileResult:
+        """Build a profile from an incrementally accumulated, price-level volume map."""
+        clean: dict[float, float] = {}
+        for raw_price, raw_volume in volume_at_price.items():
+            price = float(raw_price)
+            volume = float(raw_volume)
+            if not math.isfinite(price) or not math.isfinite(volume) or price <= 0 or volume <= 0:
+                continue
+            rounded = round(round(price / self.config.tick_size) * self.config.tick_size, 10)
+            clean[rounded] = clean.get(rounded, 0.0) + volume
+        result = self._compute_profile(clean, session_date) if clean else VolumeProfileResult(session_date=session_date)
+        result.derived_candles = max(0, int(derived_candles))
+        result.provenance_known = bool(provenance_known)
+        return result
+
     def merge_profiles(
         self, profiles: list[VolumeProfileResult]
     ) -> VolumeProfileResult:
