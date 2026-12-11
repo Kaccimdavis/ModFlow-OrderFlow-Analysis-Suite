@@ -239,8 +239,9 @@ class SignalAggregator:
             if bias is None or not bias.qualified_levels:
                 self.record_decision("vwap_missing_profile_levels", instrument)
                 return None
+            matching_levels = [level for level in bias.qualified_levels if level.direction == signal.direction]
             nearest = min(
-                bias.qualified_levels,
+                matching_levels or bias.qualified_levels,
                 key=lambda level: abs(current_price - level.price) / max(current_price, 1.0),
             )
             distance = abs(current_price - nearest.price) / max(current_price, 1.0)
