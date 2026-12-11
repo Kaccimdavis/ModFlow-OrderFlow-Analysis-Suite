@@ -233,6 +233,34 @@ class SignalAggregator:
     ) -> Optional[AggregatedSignal]:
         """Check if a new signal qualifies for entry at a profile level."""
         if signal.signal_type == SignalType.VWAP:
+            # Location is the first gate: a VWAP rejection is not an entry by itself.
+            # It must occur at a pre-qualified auction level and agree with that
+            # level's expected direction before risk construction is allowed.
+            if bias is None or not bias.qualified_levels:
+                self.record_decision("vwap_missing_profile_levels", instrument)
+                return None
+            nearest = min(
+                bias.qualified_levels,
+                key=lambda level: abs(current_price - level.price) / max(current_price, 1.0),
+            )
+            distance = abs(current_price - nearest.price) / max(current_price, 1.0)
+            if distance >= self.price_proximity_pct:
+                self.record_decision(
+                    "vwap_no_nearby_level", instrument,
+                    distance_pct=round(distance * 100, 4),
+                    max_distance_pct=round(self.price_proximity_pct * 100, 4),
+                )
+                return None
+            if nearest.direction != signal.direction:
+                self.record_decision(
+                    "vwap_level_direction_mismatch", instrument,
+                    level_type=nearest.level_type.value,
+                    level_price=float(nearest.price),
+                )
+                return None
+            signal.details["location_level_type"] = nearest.level_type.value
+            signal.details["location_level_price"] = float(nearest.price)
+            signal.details["location_status"] = "GREEN"
             return self._handle_vwap_entry(
                 instrument, signal, current_price, recent_candles, now_ms, tick_size
             )
