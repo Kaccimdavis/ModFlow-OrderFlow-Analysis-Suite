@@ -80,10 +80,26 @@ logger = logging.getLogger("orderflow_system")
 
 
 def _has_measured_profile(pipeline) -> bool:
-    """Return true only when the latest profile is backed by measured footprint data."""
+    """Return true only when a non-empty latest profile has measured footprint data."""
     try:
+        framing = getattr(pipeline, "profile_framing", None)
+        profiles = getattr(framing, "_profile_history", None)
+        if not isinstance(profiles, list) or not profiles:
+            return False
+        latest = profiles[-1]
+        derived_candles = int(getattr(latest, "derived_candles", 0) or 0)
+        total_volume = float(getattr(latest, "total_volume", 0.0) or 0.0)
+        volume_at_price = getattr(latest, "volume_at_price", None)
+        if (
+            derived_candles != 0
+            or not math.isfinite(total_volume)
+            or total_volume <= 0
+            or not isinstance(volume_at_price, dict)
+            or not volume_at_price
+        ):
+            return False
         diagnostics = (getattr(pipeline, "stats", {}) or {}).get("profile_diagnostics", {})
-    except Exception:
+    except (AttributeError, TypeError, ValueError, OverflowError):
         return False
     return (
         isinstance(diagnostics, dict)
