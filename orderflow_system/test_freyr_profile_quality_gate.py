@@ -6,6 +6,7 @@ from orderflow_system.main import _has_measured_profile
 def measured_profile(**overrides):
     values = {
         "derived_candles": 0,
+        "provenance_known": True,
         "total_volume": 125.0,
         "volume_at_price": {2350.0: 50.0, 2350.1: 75.0},
     }
@@ -51,6 +52,11 @@ def test_malformed_profile_diagnostics_fail_closed():
     pipeline = pipeline_with_profile(measured_profile())
     pipeline.stats = None
     assert _has_measured_profile(pipeline) is False
+
+
+def test_legacy_profile_with_unknown_provenance_is_rejected():
+    profile = measured_profile(provenance_known=False)
+    assert _has_measured_profile(pipeline_with_profile(profile)) is False
 
 
 def test_profile_diagnostics_must_agree_with_profile_data():
