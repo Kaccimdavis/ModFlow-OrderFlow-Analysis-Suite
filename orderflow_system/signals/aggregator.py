@@ -35,6 +35,39 @@ logger = logging.getLogger(__name__)
 #: scan bounded. The pattern is the file next door: `patterns.remember_signal`.
 MAX_WATCHED_LEVELS = 200
 
+def evaluate_level_confirmation(
+    level: QualifiedLevel,
+    signal: Signal,
+    recent_candles: list[Candle],
+    tick_size: float = 0.0,
+) -> tuple[str, str]:
+    """Apply the AK location → flow confirm/wait/veto checklist to a mapped level.
+
+    VETO requires two completed closes accepted beyond the level with non-zero
+    traded volume. GREEN requires a same-direction absorption or delta-flip
+    confirmation. Everything else remains AMBER/WAIT.
+    """
+    if not recent_candles:
+        return "WAIT", "No completed candles at the mapped level"
+
+    tolerance = max(float(tick_size or 0.0) * 2.0, abs(float(level.price)) * 1e-7)
+    last_two = recent_candles[-2:]
+    if len(last_two) == 2 and all(float(getattr(c, "volume", 0.0) or 0.0) > 0 for c in last_two):
+        if signal.direction == Side.BUY and all(c.close < level.price - tolerance for c in last_two):
+            return "VETO", "Acceptance below support: two completed closes beyond the level"
+        if signal.direction == Side.SELL and all(c.close > level.price + tolerance for c in last_two):
+            return "VETO", "Acceptance above resistance: two completed closes beyond the level"
+
+    details = signal.details or {}
+    absorption = signal.signal_type == SignalType.ABSORPTION
+    delta_flip = details.get("delta_flip_confluence") is True
+    explicit_absorption = details.get("absorption_confluence") is True
+    if absorption or delta_flip or explicit_absorption:
+        return "GREEN", "Same-direction absorption or delta-flip confirmation at the mapped level"
+
+    return "WAIT", "Price reached the level but order-flow confirmation is inconclusive"
+
+
 
 @dataclass
 class AggregatedSignal:
@@ -268,9 +301,21 @@ class SignalAggregator:
                     level_price=float(nearest.price),
                 )
                 return None
+            verdict, verdict_reason = evaluate_level_confirmation(
+                nearest, signal, recent_candles, tick_size
+            )
             signal.details["location_level_type"] = nearest.level_type.value
             signal.details["location_level_price"] = float(nearest.price)
-            signal.details["location_status"] = "GREEN"
+            signal.details["location_status"] = verdict
+            signal.details["confirmation_reason"] = verdict_reason
+            if verdict != "GREEN":
+                self.record_decision(
+                    "level_confirmation_" + verdict.lower(), instrument,
+                    level_type=nearest.level_type.value,
+                    level_price=float(nearest.price),
+                    reason=verdict_reason,
+                )
+                return None
             return self._handle_vwap_entry(
                 instrument, signal, current_price, recent_candles, now_ms, tick_size
             )
@@ -299,6 +344,22 @@ class SignalAggregator:
         # Check direction alignment
         if nearest.direction != signal.direction:
             self.record_decision("level_direction_mismatch", instrument, level_type=nearest.level_type.value)
+            return None
+
+        verdict, verdict_reason = evaluate_level_confirmation(
+            nearest, signal, recent_candles, tick_size
+        )
+        signal.details["location_level_type"] = nearest.level_type.value
+        signal.details["location_level_price"] = float(nearest.price)
+        signal.details["location_status"] = verdict
+        signal.details["confirmation_reason"] = verdict_reason
+        if verdict != "GREEN":
+            self.record_decision(
+                "level_confirmation_" + verdict.lower(), instrument,
+                level_type=nearest.level_type.value,
+                level_price=float(nearest.price),
+                reason=verdict_reason,
+            )
             return None
 
         # Compute composite score
