@@ -54,5 +54,27 @@ class LocationFirstLevelTests(unittest.TestCase):
         self.assertEqual(virgin, [])
 
 
+
+    def test_intraday_profile_refresh_replaces_same_session_instead_of_adding_day(self):
+        engine = ProfileFramingEngine()
+        first = self.profile("2026-12-10", 100.0, [99.0, 100.0, 101.0])
+        refreshed = self.profile("2026-12-10", 105.0, [104.0, 105.0, 106.0])
+        engine.add_profile(first)
+        engine.add_profile(refreshed)
+
+        self.assertEqual(len(engine.profile_history), 1)
+        self.assertEqual(engine.profile_history[0].poc, 105.0)
+
+    def test_repeated_same_session_refresh_cannot_mark_old_intraday_poc_virgin(self):
+        engine = ProfileFramingEngine()
+        engine.add_profile(self.profile("2026-12-10", 100.0, [99.0, 100.0, 101.0]))
+        engine.add_profile(self.profile("2026-12-10", 105.0, [104.0, 105.0, 106.0]))
+
+        bias = engine.analyze(current_price=95.0)
+        virgin = [level for level in bias.qualified_levels if level.level_type == LevelType.VIRGIN_POC]
+
+        self.assertEqual(virgin, [])
+
+
 if __name__ == "__main__":
     unittest.main()
