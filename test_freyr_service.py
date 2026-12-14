@@ -124,14 +124,15 @@ def test_freyr_entry_session_uses_london_or_new_york_weekdays():
     assert not _freyr_entry_session_open(saturday)
 
 
-def test_gold_milestones_are_directional_and_catch_up_in_twenty_pip_steps():
-    assert _milestone_pips(4202.0, 4200.0, "buy") == 20
-    assert _milestone_pips(4198.0, 4200.0, "sell") == 20
-    assert _milestone_pips(4201.9, 4200.0, "buy") == 0
+def test_gold_milestones_are_directional_and_catch_up_in_fifty_pip_steps():
+    assert _milestone_pips(4205.0, 4200.0, "buy") == 50
+    assert _milestone_pips(4195.0, 4200.0, "sell") == 50
+    assert _milestone_pips(4204.9, 4200.0, "buy") == 0
     assert _milestone_pips(4199.0, 4200.0, "buy") == 0
-    reached = _milestone_pips(4206.0, 4200.0, "buy")
-    assert reached == 60
-    assert list(range(20 + 20, reached + 1, 20)) == [40, 60]
+    reached = _milestone_pips(4212.0, 4200.0, "buy")
+    assert reached == 100
+    assert list(range(50 + 50, reached + 1, 50)) == [100]
+    assert _milestone_pips(4215.0, 4200.0, "buy") == 150
 
 def test_milestone_outbox_is_atomic_and_idempotent(tmp_path):
     store = FreyrEventStore(str(tmp_path / "milestones.sqlite3"))
@@ -154,13 +155,13 @@ def test_milestone_outbox_is_atomic_and_idempotent(tmp_path):
         "suggested_tp": 4220.0,
         "risk_reward": 2.0,
         "composite_score": 0.0,
-        "notes": "+20 gold pips",
+        "notes": "+50 gold pips",
         "signals": [],
     }
 
-    assert store.append_milestone(1_800_000_000_000, 20, "XAUUSDT", event, trade)
+    assert store.append_milestone(1_800_000_000_000, 50, "XAUUSDT", event, trade)
     assert not store.append_milestone(1_800_000_000_000, 20, "XAUUSDT", event, trade)
-    assert store.last_milestone(1_800_000_000_000) == 20
+    assert store.last_milestone(1_800_000_000_000) == 50
     assert len(store.latest_events()) == 1
     store.close()
 
