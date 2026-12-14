@@ -428,7 +428,7 @@ class FreyrEventStore:
             self._db.close()
 
 
-def _milestone_pips(price: float, entry_price: float, direction: str, pip_size: float = 0.1, step: int = 20) -> int:
+def _milestone_pips(price: float, entry_price: float, direction: str, pip_size: float = 0.1, step: int = 50) -> int:
     if pip_size <= 0 or step <= 0:
         raise ValueError("pip_size and step must be positive")
     move = (price - entry_price) * (1 if direction.lower() == "buy" else -1)
@@ -578,9 +578,9 @@ async def _switch_gold_engine(app: FastAPI, store: FreyrEventStore, source: Data
 
 
 async def monitor_trade_milestones(app: FastAPI, store: FreyrEventStore) -> None:
-    """Emit durable +20-pip gold milestones from ModFlow's live trade state."""
+    """Emit durable +50-pip gold milestones from ModFlow's live trade state."""
     pip_size = 0.1
-    milestone_step = 20
+    milestone_step = 50
     while True:
         try:
             engine: OrderflowSystem = app.state.engine
