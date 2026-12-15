@@ -286,6 +286,19 @@ class FreyrTradeLevelTests(unittest.TestCase):
 
 
 
+    def test_same_price_watcher_refreshes_stale_direction(self):
+        engine = SignalAggregator()
+        opposite = QualifiedLevel(
+            price=self.buy_level.price, level_type=self.buy_level.level_type,
+            direction=Side.SELL, strength=90,
+        )
+        engine.set_watching("XAUUSDT", self.buy_level, Side.BUY)
+        watcher = engine.get_active_trade("XAUUSDT")
+        self.assertEqual(watcher.direction, Side.BUY)
+        engine.set_watching("XAUUSDT", opposite, Side.SELL)
+        self.assertEqual(engine._watched_levels["XAUUSDT"][0].direction, Side.SELL)
+        self.assertEqual(watcher.direction, Side.SELL)
+
     def test_watched_trade_direction_is_reconciled_to_matching_confirmed_level(self):
         engine = SignalAggregator(min_composite_score=50, min_rr_ratio=1.8)
         watcher = TradeState(
