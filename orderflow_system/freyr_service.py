@@ -541,6 +541,62 @@ def _restore_trade(raw: dict[str, Any]):
     )
 
 
+def _reconcile_saved_trade_direction(
+    saved_trade: dict[str, Any] | None,
+    events: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Repair the known WATCHING→POSITION direction mismatch, or fail closed.
+
+    The published entry event is authoritative for side; its SL/TP geometry must
+    independently agree before an old persisted TradeState can be corrected.
+    """
+    if not isinstance(saved_trade, dict):
+        return saved_trade
+    phase = str(saved_trade.get("phase") or "")
+    if phase not in ("position_open", "break_even", "trailing", "closed"):
+        return saved_trade
+    entry_event = next(
+        (event for event in reversed(events) if str(event.get("action") or "") == "enter"),
+        None,
+    )
+    if entry_event is None:
+        return saved_trade
+
+    expected = str(entry_event.get("direction") or "").lower()
+    if expected not in ("buy", "sell"):
+        raise RuntimeError("Persisted ModFlow entry has no valid direction")
+    entry = float(entry_event.get("entry_price") or 0.0)
+    stop = float(entry_event.get("suggested_sl") or 0.0)
+    target = float(entry_event.get("suggested_tp") or 0.0)
+    valid_geometry = (
+        0 < stop < entry < target if expected == "buy"
+        else 0 < target < entry < stop
+    )
+    if not valid_geometry:
+        raise RuntimeError("Persisted ModFlow entry has price levels that conflict with its direction")
+
+    saved_entry = float(saved_trade.get("entry_price") or 0.0)
+    saved_time = int(saved_trade.get("entry_time_ms") or 0)
+    event_trade = entry_event.get("active_trade") or {}
+    event_time = int(event_trade.get("entry_time_ms") or 0)
+    if (
+        saved_entry <= 0 or abs(saved_entry - entry) > 0.1
+        or saved_time <= 0 or event_time <= 0
+        or abs(saved_time - event_time) > 120_000
+    ):
+        raise RuntimeError("Persisted ModFlow trade does not match its latest published entry")
+
+    if str(saved_trade.get("direction") or "").lower() != expected:
+        repaired = dict(saved_trade)
+        repaired["direction"] = expected
+        logger.warning(
+            "Reconciled persisted ModFlow trade direction to published %s entry at %.2f",
+            expected.upper(), entry,
+        )
+        return repaired
+    return saved_trade
+
+
 def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSystem:
     engine = OrderflowSystem(instruments=[get_gold_config()], data_source=source)
     # Retain enough M1 history for 33 daily bars and the hosted 1D/4H/1H/15M alignment checks.
@@ -551,12 +607,12 @@ def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSy
     engine.aggregator.signal_cooldown_seconds = 600.0
     # Gold entries must offer at least 1.8R to the next valid structural target.
     engine.aggregator.min_rr_ratio = 1.8
-    saved_trade = store.load_trade("XAUUSDT")
+    recent_events = store.latest_events(MAX_SIGNAL_ROWS)
+    saved_trade = _reconcile_saved_trade_direction(store.load_trade("XAUUSDT"), recent_events)
     if saved_trade:
         engine.aggregator._active_trades["XAUUSDT"] = _restore_trade(saved_trade)
-    previous_events = store.latest_events(1)
-    if previous_events:
-        engine.aggregator._last_signal_time["XAUUSDT"] = int(previous_events[-1].get("timestamp_ms") or 0)
+    if recent_events:
+        engine.aggregator._last_signal_time["XAUUSDT"] = int(recent_events[-1].get("timestamp_ms") or 0)
 
     async def persist_aggregate(symbol: str, aggregate: Any, trade: Any) -> None:
         await store.append_async(symbol, aggregate, trade)
