@@ -4,13 +4,42 @@ from pathlib import Path
 import pytest
 
 from orderflow_system.data.models import Side, TradePhase, TradeState
-from orderflow_system.freyr_service import FreyrEventStore
+from orderflow_system.freyr_service import FreyrEventStore, _reconcile_saved_trade_direction
 from orderflow_system.signals.aggregator import AggregatedSignal
 
 
 def make_store():
     directory = tempfile.TemporaryDirectory()
     return directory, FreyrEventStore(str(Path(directory.name) / "events.sqlite3"))
+
+
+def test_restart_repairs_saved_trade_side_from_valid_published_entry():
+    saved = {
+        "instrument": "XAUUSDT", "direction": "buy", "phase": "position_open",
+        "entry_price": 2350.0, "entry_time_ms": 5000,
+    }
+    event = {
+        "action": "enter", "direction": "sell", "entry_price": 2350.0,
+        "suggested_sl": 2352.0, "suggested_tp": 2346.0,
+        "active_trade": {"entry_time_ms": 5000},
+    }
+    repaired = _reconcile_saved_trade_direction(saved, [event])
+    assert repaired["direction"] == "sell"
+    assert saved["direction"] == "buy"
+
+
+def test_restart_fails_closed_when_published_side_has_inverted_levels():
+    saved = {
+        "instrument": "XAUUSDT", "direction": "buy", "phase": "position_open",
+        "entry_price": 2350.0, "entry_time_ms": 5000,
+    }
+    event = {
+        "action": "enter", "direction": "sell", "entry_price": 2350.0,
+        "suggested_sl": 2348.0, "suggested_tp": 2354.0,
+        "active_trade": {"entry_time_ms": 5000},
+    }
+    with pytest.raises(RuntimeError, match="conflict"):
+        _reconcile_saved_trade_direction(saved, [event])
 
 
 def test_informational_alert_never_enters_trade_feed_or_overwrites_trade_state():
