@@ -316,8 +316,7 @@ class SignalAggregator:
                 nearest, signal, recent_candles, tick_size
             )
             signal.details = dict(signal.details or {})
-            signal.details = dict(signal.details or {})
-        signal.details["location_level_type"] = nearest.level_type.value
+            signal.details["location_level_type"] = nearest.level_type.value
             signal.details["location_level_price"] = float(nearest.price)
             signal.details["location_status"] = verdict
             signal.details["confirmation_reason"] = verdict_reason
