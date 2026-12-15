@@ -59,9 +59,7 @@ def evaluate_level_confirmation(
             return "VETO", "Acceptance above resistance: two completed closes beyond the level"
 
     details = signal.details or {}
-    absorption = signal.signal_type == SignalType.ABSORPTION
     delta_flip = details.get("delta_flip_confluence") is True
-    explicit_absorption = details.get("absorption_confluence") is True
     if delta_flip:
         return "GREEN", "Same-direction delta-flip confirmation at the mapped level"
 
