@@ -55,11 +55,11 @@ def test_two_closes_above_resistance_veto_sell():
     assert "above resistance" in reason
 
 
-def test_absorption_at_level_confirms():
+def test_absorption_without_delta_flip_does_not_confirm():
     verdict, _ = evaluate_level_confirmation(
         _level(), _signal(signal_type=SignalType.ABSORPTION), [_candle(100.0)], 0.1
     )
-    assert verdict == "GREEN"
+    assert verdict == "WAIT"
 
 
 def test_delta_flip_confluence_confirms():
