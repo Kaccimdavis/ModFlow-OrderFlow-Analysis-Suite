@@ -62,8 +62,8 @@ def evaluate_level_confirmation(
     absorption = signal.signal_type == SignalType.ABSORPTION
     delta_flip = details.get("delta_flip_confluence") is True
     explicit_absorption = details.get("absorption_confluence") is True
-    if absorption or delta_flip or explicit_absorption:
-        return "GREEN", "Same-direction absorption or delta-flip confirmation at the mapped level"
+    if delta_flip:
+        return "GREEN", "Same-direction delta-flip confirmation at the mapped level"
 
     return "WAIT", "Price reached the level but order-flow confirmation is inconclusive"
 
@@ -221,14 +221,25 @@ class SignalAggregator:
         self, instrument: str, level: QualifiedLevel, direction: Side
     ):
         """Begin watching a qualified level for entry signals."""
-        # Track multiple watched levels per instrument (don't overwrite)
+        # Track multiple watched levels per instrument (don't overwrite).
         if instrument not in self._watched_levels:
             self._watched_levels[instrument] = []
 
-        # Avoid duplicate levels (same price within 0.01%)
-        for existing in self._watched_levels[instrument]:
+        # A level can change role after price accepts through it. Refresh the
+        # direction/type for an existing price instead of retaining stale BUY/SELL
+        # metadata from the first radar event.
+        for index, existing in enumerate(self._watched_levels[instrument]):
             if abs(existing.price - level.price) / max(level.price, 1) < 0.0001:
-                return  # Already watching this level
+                self._watched_levels[instrument][index] = level
+                active = self._active_trades.get(instrument)
+                if (
+                    active is not None
+                    and active.phase == TradePhase.WATCHING
+                    and abs(active.qualified_level - level.price) / max(level.price, 1) < 0.0001
+                ):
+                    active.direction = direction
+                    active.qualified_level = level.price
+                return
 
         watched = self._watched_levels[instrument]
         watched.append(level)
@@ -266,12 +277,9 @@ class SignalAggregator:
     ) -> Optional[AggregatedSignal]:
         """Check if a new signal qualifies for entry at a profile level."""
         if signal.signal_type == SignalType.VWAP:
-            # A VWAP candle pattern without a live order-flow confirmation is AMBER,
-            # not GREEN. Require a same-direction delta flip or absorption at the setup.
-            flow_confirmed = (
-                signal.details.get("delta_flip_confluence") is True
-                or signal.details.get("absorption_confluence") is True
-            )
+            # Absorption is context, not a second independent confirmation.
+            # Publication requires a same-direction delta flip.
+            flow_confirmed = signal.details.get("delta_flip_confluence") is True
             if not flow_confirmed:
                 self.record_decision("vwap_flow_unconfirmed", instrument, setup=signal.details.get("setup", "unknown"))
                 return None
@@ -321,21 +329,34 @@ class SignalAggregator:
             )
         if signal.signal_type != SignalType.ABSORPTION:
             self.record_decision("not_entry_trigger", instrument, signal_type=signal.signal_type.value)
-            return None  # Absorption and confirmed VWAP rejection trigger new entries
+            return None
+
+        # An absorption print alone is not a trade confirmation. Require a
+        # distinct same-direction delta flip on completed candles.
+        if not self._has_same_direction_delta_flip(signal, recent_candles):
+            self.record_decision("absorption_delta_flip_missing", instrument, direction=signal.direction.value)
+            return None
+        signal.details["delta_flip_confluence"] = True
 
         if bias is None or not bias.qualified_levels:
             self.record_decision("missing_profile_levels", instrument, signal_type=signal.signal_type.value)
             return None
 
-        # Find nearest qualified level to current price
-        nearest = None
-        min_dist = float("inf")
-
-        for level in bias.qualified_levels:
-            dist = abs(current_price - level.price) / max(current_price, 1.0)
-            if dist < min_dist and dist < self.price_proximity_pct:
-                min_dist = dist
-                nearest = level
+        # Select the nearest level that explicitly supports this signal's side.
+        # Do not let a closer opposite-side level mask a valid matching level.
+        matching_levels = [
+            level for level in bias.qualified_levels
+            if level.direction == signal.direction
+        ]
+        nearest = min(
+            matching_levels,
+            key=lambda level: abs(current_price - level.price) / max(current_price, 1.0),
+            default=None,
+        )
+        if nearest is not None:
+            min_dist = abs(current_price - nearest.price) / max(current_price, 1.0)
+            if min_dist >= self.price_proximity_pct:
+                nearest = None
 
         if nearest is None:
             self.record_decision("no_nearby_level", instrument, price=float(current_price))
@@ -493,24 +514,37 @@ class SignalAggregator:
         tick_size: float = 0.0,
     ) -> Optional[AggregatedSignal]:
         """Handle absorption signal while watching a level."""
-        # Find nearest watched level matching signal direction
+        # The WATCHING record may have been created by an earlier radar level.
+        # Resolve the actual nearby level by the candidate side, then reconcile the
+        # watcher's direction only when that level independently agrees.
+        if not self._has_same_direction_delta_flip(signal, recent_candles):
+            self.record_decision("absorption_delta_flip_missing", instrument, direction=signal.direction.value, watched=True)
+            return None
+        signal.details["delta_flip_confluence"] = True
+
         watched = self._watched_levels.get(instrument, [])
-        nearest_level = None
-        min_dist = float("inf")
-        for wl in watched:
-            if wl.direction != signal.direction:
-                continue
-            dist = abs(current_price - wl.price) / max(current_price, 1.0)
-            if dist < min_dist and dist < self.price_proximity_pct:
-                min_dist = dist
-                nearest_level = wl
+        matching = [
+            level for level in watched
+            if level.direction == signal.direction
+            and abs(current_price - level.price) / max(current_price, 1.0) < self.price_proximity_pct
+        ]
+        nearest_level = min(
+            matching,
+            key=lambda level: abs(current_price - level.price),
+            default=None,
+        )
+        if nearest_level is None:
+            candidates = [
+                level for level in (bias.qualified_levels if bias else [])
+                if level.direction == signal.direction
+                and abs(current_price - level.price) / max(current_price, 1.0) < self.price_proximity_pct
+            ]
+            nearest_level = min(candidates, key=lambda level: abs(current_price - level.price), default=None)
 
         if nearest_level is None:
-            # Fall back to original logic
-            if signal.direction != trade.direction:
-                self.record_decision("watched_direction_mismatch", instrument)
-                return None
-            nearest_level = self._find_qualified_level(bias, trade.qualified_level)
+            self.record_decision("watched_direction_mismatch", instrument,
+                                 watcher=trade.direction.value, candidate=signal.direction.value)
+            return None
 
         score = self._compute_composite_score(signal, nearest_level, bias)
 
@@ -527,7 +561,11 @@ class SignalAggregator:
             return None
         sl, tp = levels
 
-        # Do not mutate the watched trade until all price levels pass validation.
+        # Reconcile the placeholder WATCHING side to the independently confirmed
+        # signal + qualified level before transitioning into a position. From this
+        # point onward aggregate and TradeState direction must be identical.
+        trade.direction = signal.direction
+        trade.qualified_level = nearest_level.price
         trade.advance_to_absorption(signal)
         trade.advance_to_position(current_price, sl, tp)
 
@@ -676,6 +714,22 @@ class SignalAggregator:
         )
         remember_signal(self._signal_history, agg)
         return agg
+
+    @staticmethod
+    def _has_same_direction_delta_flip(signal: Signal, recent_candles: list[Candle]) -> bool:
+        """True only for a delta sign change that ends in the candidate's direction."""
+        if (signal.details or {}).get("delta_flip_confluence") is True:
+            return True
+        if len(recent_candles) < 2:
+            return False
+        previous = float(getattr(recent_candles[-2], "delta", 0.0) or 0.0)
+        current = float(getattr(recent_candles[-1], "delta", 0.0) or 0.0)
+        if not (math.isfinite(previous) and math.isfinite(current)) or previous * current >= 0:
+            return False
+        return (
+            (signal.direction == Side.BUY and current > 0)
+            or (signal.direction == Side.SELL and current < 0)
+        )
 
     def _compute_composite_score(
         self,
