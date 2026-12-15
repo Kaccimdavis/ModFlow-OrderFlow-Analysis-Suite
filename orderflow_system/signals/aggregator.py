@@ -526,6 +526,7 @@ class SignalAggregator:
         if not self._has_same_direction_delta_flip(signal, recent_candles):
             self.record_decision("absorption_delta_flip_missing", instrument, direction=signal.direction.value, watched=True)
             return None
+        signal.details = dict(signal.details or {})
         signal.details["delta_flip_confluence"] = True
 
         watched = self._watched_levels.get(instrument, [])
