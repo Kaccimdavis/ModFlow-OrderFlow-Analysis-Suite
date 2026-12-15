@@ -346,7 +346,7 @@ class FreyrTradeLevelTests(unittest.TestCase):
             Candle(timestamp_ms=2, open=2352.0, high=2352.2, low=2351.8,
                    close=2352.0, volume=100, buy_volume=25, sell_volume=75),
         ]
-        self.assertTrue(engine := SignalAggregator._has_same_direction_delta_flip(sell, candles))
+        self.assertTrue(SignalAggregator._has_same_direction_delta_flip(sell, candles))
         buy = Signal(
             timestamp_ms=23, signal_type=SignalType.ABSORPTION,
             direction=Side.BUY, price_level=2351.5, strength=90,
