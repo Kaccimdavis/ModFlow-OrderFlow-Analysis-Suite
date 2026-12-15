@@ -254,6 +254,27 @@ class FreyrEventStore:
             "CREATE TABLE IF NOT EXISTS freyr_alerts ("
             "event_id TEXT PRIMARY KEY, timestamp_ms INTEGER NOT NULL, payload TEXT NOT NULL)"
         )
+        # Move legacy informational rows out of the trade-event feed on upgrade.
+        legacy_rows = self._db.execute(
+            "SELECT event_id, timestamp_ms, payload FROM freyr_events"
+        ).fetchall()
+        legacy_alert_ids = []
+        for legacy_id, legacy_timestamp, legacy_payload in legacy_rows:
+            try:
+                legacy_action = str(json.loads(legacy_payload).get("action") or "")
+            except (TypeError, ValueError):
+                continue
+            if legacy_action in ("alert_only", "exit_warning"):
+                self._db.execute(
+                    "INSERT OR IGNORE INTO freyr_alerts(event_id, timestamp_ms, payload) VALUES (?, ?, ?)",
+                    (legacy_id, legacy_timestamp, legacy_payload),
+                )
+                legacy_alert_ids.append(legacy_id)
+        if legacy_alert_ids:
+            self._db.executemany(
+                "DELETE FROM freyr_events WHERE event_id = ?",
+                [(event_id,) for event_id in legacy_alert_ids],
+            )
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS freyr_milestones ("
             "entry_time_ms INTEGER PRIMARY KEY, milestone_pips INTEGER NOT NULL)"
