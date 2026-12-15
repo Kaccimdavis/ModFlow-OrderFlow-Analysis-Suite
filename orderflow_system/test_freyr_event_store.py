@@ -1,4 +1,5 @@
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,9 @@ import pytest
 from orderflow_system.data.models import Side, TradePhase, TradeState
 from orderflow_system.freyr_service import FreyrEventStore, _reconcile_saved_trade_direction
 from orderflow_system.signals.aggregator import AggregatedSignal
+
+
+NOW_MS = int(time.time() * 1000)
 
 
 def make_store():
@@ -51,7 +55,7 @@ def test_informational_alert_never_enters_trade_feed_or_overwrites_trade_state()
             stop_loss=2348.0, take_profit=2354.0,
         )
         alert = AggregatedSignal(
-            timestamp_ms=1000, symbol="XAUUSDT", direction=Side.SELL,
+            timestamp_ms=NOW_MS + 1000, symbol="XAUUSDT", direction=Side.SELL,
             action="exit_warning", notes="Opposing order-flow warning",
         )
         store.append("XAUUSDT", alert, active)
@@ -74,7 +78,7 @@ def test_entry_direction_must_match_trade_state():
             stop_loss=2348.0, take_profit=2354.0,
         )
         aggregate = AggregatedSignal(
-            timestamp_ms=2000, symbol="XAUUSDT", direction=Side.SELL,
+            timestamp_ms=NOW_MS + 2000, symbol="XAUUSDT", direction=Side.SELL,
             action="enter", entry_price=2350.0, suggested_sl=2352.0,
             suggested_tp=2346.0,
         )
@@ -96,7 +100,7 @@ def test_entry_price_geometry_is_validated_for_sell():
             stop_loss=2352.0, take_profit=2346.0,
         )
         aggregate = AggregatedSignal(
-            timestamp_ms=3000, symbol="XAUUSDT", direction=Side.SELL,
+            timestamp_ms=NOW_MS + 3000, symbol="XAUUSDT", direction=Side.SELL,
             action="enter", entry_price=2350.0, suggested_sl=2348.0,
             suggested_tp=2354.0,
         )
@@ -118,7 +122,7 @@ def test_exit_event_is_kept_in_trade_lifecycle_feed():
             notes="TAKE_PROFIT_HIT: target reached",
         )
         aggregate = AggregatedSignal(
-            timestamp_ms=3500, symbol="XAUUSDT", direction=Side.SELL,
+            timestamp_ms=NOW_MS + 3500, symbol="XAUUSDT", direction=Side.SELL,
             action="exit", entry_price=2350.0, suggested_sl=2352.0,
             suggested_tp=2346.0, risk_reward=2.0,
             observed_price=2346.0, notes="TAKE_PROFIT_HIT: target reached",
@@ -140,7 +144,7 @@ def test_valid_sell_entry_persists_consistent_trade_direction():
             stop_loss=2352.0, take_profit=2346.0,
         )
         aggregate = AggregatedSignal(
-            timestamp_ms=4000, symbol="XAUUSDT", direction=Side.SELL,
+            timestamp_ms=NOW_MS + 4000, symbol="XAUUSDT", direction=Side.SELL,
             action="enter", entry_price=2350.0, suggested_sl=2352.0,
             suggested_tp=2346.0, risk_reward=2.0,
         )
