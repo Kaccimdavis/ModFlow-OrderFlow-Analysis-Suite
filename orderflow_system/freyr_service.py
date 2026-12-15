@@ -669,7 +669,11 @@ async def dispatch_freyr_events(store: FreyrEventStore) -> None:
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("Freyr event push failed; retrying in %.1f seconds", retry_delay)
+            target = urllib.parse.urlsplit(url)
+            logger.exception(
+                "Freyr event push failed for %s%s; retrying in %.1f seconds",
+                target.netloc, target.path, retry_delay,
+            )
             await asyncio.sleep(retry_delay)
             retry_delay = min(retry_delay * 2.0, 60.0)
 
