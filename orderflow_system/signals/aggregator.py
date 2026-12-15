@@ -290,8 +290,11 @@ class SignalAggregator:
                 self.record_decision("vwap_missing_profile_levels", instrument)
                 return None
             matching_levels = [level for level in bias.qualified_levels if level.direction == signal.direction]
+            if not matching_levels:
+                self.record_decision("vwap_no_matching_direction_level", instrument, direction=signal.direction.value)
+                return None
             nearest = min(
-                matching_levels or bias.qualified_levels,
+                matching_levels,
                 key=lambda level: abs(current_price - level.price) / max(current_price, 1.0),
             )
             distance = abs(current_price - nearest.price) / max(current_price, 1.0)
@@ -312,7 +315,9 @@ class SignalAggregator:
             verdict, verdict_reason = evaluate_level_confirmation(
                 nearest, signal, recent_candles, tick_size
             )
-            signal.details["location_level_type"] = nearest.level_type.value
+            signal.details = dict(signal.details or {})
+            signal.details = dict(signal.details or {})
+        signal.details["location_level_type"] = nearest.level_type.value
             signal.details["location_level_price"] = float(nearest.price)
             signal.details["location_status"] = verdict
             signal.details["confirmation_reason"] = verdict_reason
@@ -336,6 +341,7 @@ class SignalAggregator:
         if not self._has_same_direction_delta_flip(signal, recent_candles):
             self.record_decision("absorption_delta_flip_missing", instrument, direction=signal.direction.value)
             return None
+        signal.details = dict(signal.details or {})
         signal.details["delta_flip_confluence"] = True
 
         if bias is None or not bias.qualified_levels:
