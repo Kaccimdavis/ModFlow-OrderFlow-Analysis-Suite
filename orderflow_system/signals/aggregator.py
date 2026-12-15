@@ -632,11 +632,9 @@ class SignalAggregator:
         if signal.direction == trade.direction:
             return None  # Same direction exhaustion/divergence = less relevant
 
+        # Opposing exhaustion/divergence is advisory, even when very strong.
+        # A published trade remains live until the price-based TP/SL check closes it.
         action = "exit_warning"
-        if signal.strength >= 70:
-            action = "exit"
-            # Auto-close trade on strong exit signal
-            trade.close_trade(signal.price_level, f"{signal.signal_type.value} exit (strength {signal.strength:.0f})")
 
         agg = AggregatedSignal(
             timestamp_ms=now_ms,
