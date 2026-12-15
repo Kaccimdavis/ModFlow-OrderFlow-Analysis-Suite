@@ -1249,7 +1249,7 @@ class OrderflowSystem:
                 # entries and trade lifecycle events may notify downstream consumers.
                 if not (
                     os.environ.get("FREYR_MODFLOW_SESSIONS_ONLY") == "1"
-                    and agg.action == "alert_only"
+                    and agg.action in ("alert_only", "exit_warning")
                 ):
                     await self.telegram.send_signal_alert(symbol, agg, bias, trade)
 
