@@ -79,6 +79,29 @@ def test_entry_price_geometry_is_validated_for_sell():
         directory.cleanup()
 
 
+def test_exit_event_is_kept_in_trade_lifecycle_feed():
+    directory, store = make_store()
+    try:
+        trade = TradeState(
+            instrument="XAUUSDT", direction=Side.SELL,
+            phase=TradePhase.CLOSED, entry_price=2350.0,
+            stop_loss=2352.0, take_profit=2346.0,
+            notes="TAKE_PROFIT_HIT: target reached",
+        )
+        aggregate = AggregatedSignal(
+            timestamp_ms=3500, symbol="XAUUSDT", direction=Side.SELL,
+            action="exit", entry_price=2350.0, suggested_sl=2352.0,
+            suggested_tp=2346.0, risk_reward=2.0,
+            observed_price=2346.0, notes="TAKE_PROFIT_HIT: target reached",
+        )
+        store.append("XAUUSDT", aggregate, trade)
+        assert store.latest_events()[-1]["action"] == "exit"
+        assert store.load_trade("XAUUSDT")["phase"] == "closed"
+    finally:
+        store.close()
+        directory.cleanup()
+
+
 def test_valid_sell_entry_persists_consistent_trade_direction():
     directory, store = make_store()
     try:
