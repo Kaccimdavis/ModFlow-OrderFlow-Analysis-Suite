@@ -1,6 +1,6 @@
 """ModFlow owns tick-level stop-loss and take-profit lifecycle decisions."""
 
-from orderflow_system.data.models import Side, TradePhase, TradeState
+from orderflow_system.data.models import Side, Signal, SignalType, TradePhase, TradeState
 from orderflow_system.signals.aggregator import SignalAggregator
 
 
@@ -71,6 +71,46 @@ def test_break_even_and_trailing_stops_are_not_misreported_as_initial_losses():
     assert event.notes.startswith("MANAGED_STOP_HIT")
     assert trade.phase is TradePhase.CLOSED
     assert trade.pnl_ticks > 0
+
+
+
+def test_strong_opposing_confluence_warns_without_closing_published_trade():
+    for signal_type in (SignalType.EXHAUSTION, SignalType.DIVERGENCE):
+        for strength in (70.0, 85.0, 100.0):
+            engine, trade = _engine_with_trade(Side.BUY)
+            original_stop = trade.stop_loss
+            original_target = trade.take_profit
+            opposing = Signal(
+                timestamp_ms=1_800_000_001_000,
+                signal_type=signal_type,
+                direction=Side.SELL,
+                price_level=99.0,
+                strength=strength,
+            )
+
+            event = engine._handle_exit_warning(
+                "XAUUSDT", opposing, trade, now_ms=1_800_000_001_000
+            )
+
+            assert event is not None
+            assert event.action == "exit_warning"
+            assert trade.phase is TradePhase.POSITION_OPEN
+            assert trade.stop_loss == original_stop
+            assert trade.take_profit == original_target
+
+    # The actual stop still closes the trade through the price-based exit path.
+    engine, trade = _engine_with_trade(Side.BUY)
+    warning = Signal(
+        timestamp_ms=1_800_000_001_000,
+        signal_type=SignalType.DIVERGENCE,
+        direction=Side.SELL,
+        price_level=99.0,
+        strength=95.0,
+    )
+    engine._handle_exit_warning("XAUUSDT", warning, trade, now_ms=1_800_000_001_000)
+    outcome = engine.check_price_exit("XAUUSDT", 94.9, now_ms=1_800_000_002_000)
+    assert outcome is not None and outcome.notes.startswith("STOP_LOSS_HIT")
+    assert trade.phase is TradePhase.CLOSED
 
 
 def test_no_exit_inside_range_or_before_position_is_open():
