@@ -251,6 +251,10 @@ class FreyrEventStore:
             "symbol TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)"
         )
         self._db.execute(
+            "CREATE TABLE IF NOT EXISTS freyr_alerts ("
+            "event_id TEXT PRIMARY KEY, timestamp_ms INTEGER NOT NULL, payload TEXT NOT NULL)"
+        )
+        self._db.execute(
             "CREATE TABLE IF NOT EXISTS freyr_milestones ("
             "entry_time_ms INTEGER PRIMARY KEY, milestone_pips INTEGER NOT NULL)"
         )
@@ -285,22 +289,58 @@ class FreyrEventStore:
     def append(self, symbol: str, aggregate: Any, trade: Any) -> None:
         payload = _json_value(aggregate)
         payload["symbol"] = symbol
+        action = str(payload.get("action") or "")
         trade_payload = _json_value(trade) if trade is not None else None
         payload["active_trade"] = trade_payload
         event_key = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         event_id = hashlib.sha256(event_key.encode("utf-8")).hexdigest()
         timestamp_ms = int(payload.get("timestamp_ms") or time.time() * 1000)
+        encoded = json.dumps(payload, separators=(",", ":"))
+
+        # Informational events have their own store. They can never enter the
+        # trade outbox or overwrite the durable active-trade snapshot.
+        if action in ("alert_only", "exit_warning"):
+            with self._lock:
+                self._db.execute(
+                    "INSERT OR IGNORE INTO freyr_alerts(event_id, timestamp_ms, payload) VALUES (?, ?, ?)",
+                    (event_id, timestamp_ms, encoded),
+                )
+                self._db.execute(
+                    "DELETE FROM freyr_alerts WHERE timestamp_ms < ?",
+                    (int(time.time() * 1000) - 7 * 86400_000,),
+                )
+                self._db.commit()
+            return
+
+        if action not in ("enter", "break_even", "trail"):
+            return
+        if trade_payload is None:
+            raise ValueError("Trade lifecycle event is missing its active trade state")
+        aggregate_direction = str(payload.get("direction") or "").lower()
+        trade_direction = str(trade_payload.get("direction") or "").lower()
+        if aggregate_direction not in ("buy", "sell") or aggregate_direction != trade_direction:
+            raise ValueError("Aggregate direction does not match active trade direction")
+        if action == "enter":
+            entry = float(payload.get("entry_price") or 0.0)
+            stop = float(payload.get("suggested_sl") or 0.0)
+            target = float(payload.get("suggested_tp") or 0.0)
+            valid_geometry = (
+                0 < stop < entry < target if aggregate_direction == "buy"
+                else 0 < target < entry < stop
+            )
+            if not valid_geometry:
+                raise ValueError("Entry, stop-loss and take-profit geometry conflicts with trade direction")
+
         with self._lock:
             self._db.execute(
                 "INSERT OR IGNORE INTO freyr_events(event_id, timestamp_ms, payload) VALUES (?, ?, ?)",
-                (event_id, timestamp_ms, json.dumps(payload, separators=(",", ":"))),
+                (event_id, timestamp_ms, encoded),
             )
-            if trade_payload is not None:
-                self._db.execute(
-                    "INSERT INTO freyr_trade_state(symbol, payload, updated_at_ms) VALUES (?, ?, ?) "
-                    "ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload, updated_at_ms=excluded.updated_at_ms",
-                    (symbol, json.dumps(trade_payload, separators=(",", ":")), int(time.time() * 1000)),
-                )
+            self._db.execute(
+                "INSERT INTO freyr_trade_state(symbol, payload, updated_at_ms) VALUES (?, ?, ?) "
+                "ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload, updated_at_ms=excluded.updated_at_ms",
+                (symbol, json.dumps(trade_payload, separators=(",", ":")), int(time.time() * 1000)),
+            )
             self._db.execute("DELETE FROM freyr_events WHERE timestamp_ms < ?", (int(time.time() * 1000) - 30 * 86400_000,))
             self._db.commit()
 
@@ -324,6 +364,19 @@ class FreyrEventStore:
             payload["event_id"] = str(event_id)
             events.append(payload)
         return events
+
+    def latest_alerts(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT event_id, payload FROM freyr_alerts ORDER BY timestamp_ms DESC LIMIT ?",
+                (max(1, min(limit, 200)),),
+            ).fetchall()
+        alerts = []
+        for event_id, raw_payload in reversed(rows):
+            payload = json.loads(raw_payload)
+            payload["event_id"] = str(event_id)
+            alerts.append(payload)
+        return alerts
 
     def pending_events(self, limit: int = 1000) -> list[dict[str, Any]]:
         with self._lock:
@@ -1015,6 +1068,7 @@ async def signals(
         "data_age_ms": age_ms,
         "signals": [_json_value(row) for row in rows],
         "pending_events": [_json_value(row) for row in store.pending_events()],
+        "alerts": [_json_value(row) for row in store.latest_alerts(50)],
         "active_trade": _json_value(active_trade) if active_trade is not None else None,
         "signal_diagnostics": engine.aggregator.diagnostics_snapshot(),
         "pattern_diagnostics": pipeline.stats.get("pattern_diagnostics", {}),
