@@ -123,6 +123,7 @@ class FreyrTradeLevelTests(unittest.TestCase):
         signal = Signal(
             timestamp_ms=10, signal_type=SignalType.ABSORPTION,
             direction=Side.BUY, price_level=level.price, strength=20,
+            details={"delta_flip_confluence": True},
         )
         result = engine.process_signal(
             "XAUUSDT", signal, bias, 2351.5,
@@ -162,6 +163,7 @@ class FreyrTradeLevelTests(unittest.TestCase):
         absorption = Signal(
             timestamp_ms=2, signal_type=SignalType.ABSORPTION,
             direction=Side.BUY, price_level=self.buy_level.price, strength=100,
+            details={"delta_flip_confluence": True},
         )
         entry = engine.process_signal(
             "XAUUSDT", absorption, bias, 2352.0,
@@ -282,6 +284,74 @@ class FreyrTradeLevelTests(unittest.TestCase):
             self.engine.diagnostics_snapshot()["decision_counts"]["vwap_flow_unconfirmed"], 1
         )
 
+
+
+    def test_watched_trade_direction_is_reconciled_to_matching_confirmed_level(self):
+        engine = SignalAggregator(min_composite_score=50, min_rr_ratio=1.8)
+        watcher = TradeState(
+            instrument="XAUUSDT", direction=Side.BUY,
+            phase=TradePhase.WATCHING, qualified_level=self.buy_level.price,
+        )
+        engine._active_trades["XAUUSDT"] = watcher
+        engine._watched_levels["XAUUSDT"] = [self.sell_level]
+        bias = DailyBias(
+            date="test", direction=BiasDirection.SHORT, confidence=80,
+            poc=2348.0, vah=2360.0, val=2340.0,
+            qualified_levels=[self.sell_level],
+        )
+        signal = Signal(
+            timestamp_ms=20, signal_type=SignalType.ABSORPTION,
+            direction=Side.SELL, price_level=self.sell_level.price, strength=100,
+            details={"delta_flip_confluence": True},
+        )
+        result = engine.process_signal(
+            "XAUUSDT", signal, bias, 2352.0,
+            self.candles(2351.0, 2353.0, 2352.0), 0.01,
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result.direction, Side.SELL)
+        self.assertEqual(watcher.direction, Side.SELL)
+        self.assertEqual(watcher.direction, result.direction)
+        self.assertGreater(result.suggested_sl, result.entry_price)
+        self.assertLess(result.suggested_tp, result.entry_price)
+
+    def test_absorption_without_delta_flip_is_not_published(self):
+        engine = SignalAggregator(min_composite_score=50)
+        bias = DailyBias(
+            date="test", direction=BiasDirection.LONG, confidence=80,
+            poc=2355.0, vah=2360.0, val=2350.0,
+            qualified_levels=[self.buy_level],
+        )
+        signal = Signal(
+            timestamp_ms=21, signal_type=SignalType.ABSORPTION,
+            direction=Side.BUY, price_level=self.buy_level.price, strength=100,
+        )
+        result = engine.process_signal(
+            "XAUUSDT", signal, bias, 2351.5,
+            self.candles(2351.0, 2352.0, 2351.5), 0.01,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(
+            engine.diagnostics_snapshot()["decision_counts"]["absorption_delta_flip_missing"], 1
+        )
+
+    def test_delta_flip_must_finish_in_candidate_direction(self):
+        sell = Signal(
+            timestamp_ms=22, signal_type=SignalType.ABSORPTION,
+            direction=Side.SELL, price_level=2352.5, strength=90,
+        )
+        candles = [
+            Candle(timestamp_ms=1, open=2352.0, high=2352.2, low=2351.8,
+                   close=2352.0, volume=100, buy_volume=70, sell_volume=30),
+            Candle(timestamp_ms=2, open=2352.0, high=2352.2, low=2351.8,
+                   close=2352.0, volume=100, buy_volume=25, sell_volume=75),
+        ]
+        self.assertTrue(engine := SignalAggregator._has_same_direction_delta_flip(sell, candles))
+        buy = Signal(
+            timestamp_ms=23, signal_type=SignalType.ABSORPTION,
+            direction=Side.BUY, price_level=2351.5, strength=90,
+        )
+        self.assertFalse(SignalAggregator._has_same_direction_delta_flip(buy, candles))
 
 if __name__ == "__main__":
     unittest.main()
