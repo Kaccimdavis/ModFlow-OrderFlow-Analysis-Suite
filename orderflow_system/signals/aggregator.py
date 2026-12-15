@@ -44,8 +44,8 @@ def evaluate_level_confirmation(
     """Apply the AK location → flow confirm/wait/veto checklist to a mapped level.
 
     VETO requires two completed closes accepted beyond the level with non-zero
-    traded volume. GREEN requires a same-direction absorption or delta-flip
-    confirmation. Everything else remains AMBER/WAIT.
+    traded volume. GREEN requires a same-direction delta-flip confirmation;
+    absorption alone remains AMBER/WAIT.
     """
     if not recent_candles:
         return "WAIT", "No completed candles at the mapped level"
