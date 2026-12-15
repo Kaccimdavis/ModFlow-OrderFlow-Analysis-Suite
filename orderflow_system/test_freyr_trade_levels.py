@@ -237,7 +237,7 @@ class FreyrTradeLevelTests(unittest.TestCase):
         )
         self.assertIsNone(result)
         self.assertEqual(
-            self.engine.diagnostics_snapshot()["decision_counts"]["vwap_level_direction_mismatch"], 1
+            self.engine.diagnostics_snapshot()["decision_counts"]["vwap_no_matching_direction_level"], 1
         )
 
 
