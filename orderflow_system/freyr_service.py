@@ -333,7 +333,7 @@ class FreyrEventStore:
                 self._db.commit()
             return
 
-        if action not in ("enter", "break_even", "trail"):
+        if action not in ("enter", "break_even", "trail", "exit"):
             return
         if trade_payload is None:
             raise ValueError("Trade lifecycle event is missing its active trade state")
