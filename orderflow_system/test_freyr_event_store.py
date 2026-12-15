@@ -1,0 +1,100 @@
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from orderflow_system.data.models import Side, TradePhase, TradeState
+from orderflow_system.freyr_service import FreyrEventStore
+from orderflow_system.signals.aggregator import AggregatedSignal
+
+
+def make_store():
+    directory = tempfile.TemporaryDirectory()
+    return directory, FreyrEventStore(str(Path(directory.name) / "events.sqlite3"))
+
+
+def test_informational_alert_never_enters_trade_feed_or_overwrites_trade_state():
+    directory, store = make_store()
+    try:
+        active = TradeState(
+            instrument="XAUUSDT", direction=Side.BUY,
+            phase=TradePhase.POSITION_OPEN, entry_price=2350.0,
+            stop_loss=2348.0, take_profit=2354.0,
+        )
+        alert = AggregatedSignal(
+            timestamp_ms=1000, symbol="XAUUSDT", direction=Side.SELL,
+            action="exit_warning", notes="Opposing order-flow warning",
+        )
+        store.append("XAUUSDT", alert, active)
+        assert store.latest_events() == []
+        alerts = store.latest_alerts()
+        assert len(alerts) == 1
+        assert alerts[0]["action"] == "exit_warning"
+        assert store.load_trade("XAUUSDT") is None
+    finally:
+        store.close()
+        directory.cleanup()
+
+
+def test_entry_direction_must_match_trade_state():
+    directory, store = make_store()
+    try:
+        trade = TradeState(
+            instrument="XAUUSDT", direction=Side.BUY,
+            phase=TradePhase.POSITION_OPEN, entry_price=2350.0,
+            stop_loss=2348.0, take_profit=2354.0,
+        )
+        aggregate = AggregatedSignal(
+            timestamp_ms=2000, symbol="XAUUSDT", direction=Side.SELL,
+            action="enter", entry_price=2350.0, suggested_sl=2352.0,
+            suggested_tp=2346.0,
+        )
+        with pytest.raises(ValueError, match="direction"):
+            store.append("XAUUSDT", aggregate, trade)
+        assert store.latest_events() == []
+        assert store.load_trade("XAUUSDT") is None
+    finally:
+        store.close()
+        directory.cleanup()
+
+
+def test_entry_price_geometry_is_validated_for_sell():
+    directory, store = make_store()
+    try:
+        trade = TradeState(
+            instrument="XAUUSDT", direction=Side.SELL,
+            phase=TradePhase.POSITION_OPEN, entry_price=2350.0,
+            stop_loss=2352.0, take_profit=2346.0,
+        )
+        aggregate = AggregatedSignal(
+            timestamp_ms=3000, symbol="XAUUSDT", direction=Side.SELL,
+            action="enter", entry_price=2350.0, suggested_sl=2348.0,
+            suggested_tp=2354.0,
+        )
+        with pytest.raises(ValueError, match="geometry"):
+            store.append("XAUUSDT", aggregate, trade)
+        assert store.latest_events() == []
+    finally:
+        store.close()
+        directory.cleanup()
+
+
+def test_valid_sell_entry_persists_consistent_trade_direction():
+    directory, store = make_store()
+    try:
+        trade = TradeState(
+            instrument="XAUUSDT", direction=Side.SELL,
+            phase=TradePhase.POSITION_OPEN, entry_price=2350.0,
+            stop_loss=2352.0, take_profit=2346.0,
+        )
+        aggregate = AggregatedSignal(
+            timestamp_ms=4000, symbol="XAUUSDT", direction=Side.SELL,
+            action="enter", entry_price=2350.0, suggested_sl=2352.0,
+            suggested_tp=2346.0, risk_reward=2.0,
+        )
+        store.append("XAUUSDT", aggregate, trade)
+        assert store.latest_events()[-1]["direction"] == "sell"
+        assert store.load_trade("XAUUSDT")["direction"] == "sell"
+    finally:
+        store.close()
+        directory.cleanup()
