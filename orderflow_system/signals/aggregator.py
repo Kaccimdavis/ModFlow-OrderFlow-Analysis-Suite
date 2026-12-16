@@ -422,7 +422,7 @@ class SignalAggregator:
         now_ms: int,
         tick_size: float = 0.0,
     ) -> Optional[AggregatedSignal]:
-        """Publish a confirmed VWAP rejection with a structural stop and fixed 1.8R target."""
+        """Publish a confirmed VWAP rejection with a structural stop and extended 4R target."""
         if len(recent_candles) < 14 or not math.isfinite(current_price) or current_price <= 0:
             self.record_decision("vwap_insufficient_history_or_price", instrument, candle_count=len(recent_candles))
             return None
@@ -444,14 +444,14 @@ class SignalAggregator:
         if signal.direction == Side.BUY:
             stop = min(rejection_low - buffer, current_price - atr * 0.20)
             risk = current_price - stop
-            target = current_price + risk * 1.8
+            target = current_price + risk * 4.0
             if not (0 < stop < current_price < target):
                 self.record_decision("vwap_invalid_price_levels", instrument, direction="buy")
                 return None
         elif signal.direction == Side.SELL:
             stop = max(rejection_high + buffer, current_price + atr * 0.20)
             risk = stop - current_price
-            target = current_price - risk * 1.8
+            target = current_price - risk * 4.0
             if not (0 < target < current_price < stop):
                 self.record_decision("vwap_invalid_price_levels", instrument, direction="sell")
                 return None
@@ -787,7 +787,13 @@ class SignalAggregator:
                 if price is not None and math.isfinite(float(price)) and float(price) > current_price
             })
             candidates = [price for price in favourable if (price - current_price) / risk >= self.min_rr_ratio]
-            tp = candidates[0] if candidates else None
+            # Prefer the furthest qualified structural target up to 10R. If the
+            # market only offers a nearer valid structure, keep that target rather
+            # than rejecting the setup or inventing a target through resistance.
+            extended = [price for price in candidates if (price - current_price) / risk <= 10.0]
+            tp = extended[-1] if extended else (
+                current_price + risk * 10.0 if candidates else None
+            )
             valid_order = sl < current_price < (tp or 0)
         else:
             swing_high = max(c.high for c in structure)
@@ -804,7 +810,12 @@ class SignalAggregator:
                 if price is not None and math.isfinite(float(price)) and float(price) < current_price
             }, reverse=True)
             candidates = [price for price in favourable if (current_price - price) / risk >= self.min_rr_ratio]
-            tp = candidates[0] if candidates else None
+            # Mirror the long-side selection: use the furthest qualified target
+            # within 10R, while retaining a nearer valid structure when necessary.
+            extended = [price for price in candidates if (current_price - price) / risk <= 10.0]
+            tp = extended[-1] if extended else (
+                current_price - risk * 10.0 if candidates else None
+            )
             valid_order = (tp or 0) < current_price < sl
 
         if risk <= 0 or risk > maximum_risk or tp is None or not valid_order:
