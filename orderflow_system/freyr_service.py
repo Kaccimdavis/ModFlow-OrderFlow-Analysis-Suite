@@ -727,7 +727,7 @@ async def reset_freyr_signal_state_once(url: str, secret: str) -> None:
 async def dispatch_freyr_events(store: FreyrEventStore) -> None:
     """Push durable events and reconcile trade lifecycle at least once per minute."""
     url = os.environ.get("FREYR_WEBHOOK_URL", "").strip()
-    secret = os.environ.get("FREYR_CRON_SECRET", "").strip()
+    secret = (os.environ.get("FREYR_MODFLOW_SHARED_SECRET", "") or os.environ.get("FREYR_CRON_SECRET", "")).strip()
     if os.environ.get("FREYR_WEBHOOK_ENABLED", "0") != "1" or not url or not secret:
         logger.warning("Freyr event push is disabled or awaiting FREYR_WEBHOOK_URL/FREYR_CRON_SECRET configuration")
         while True:
@@ -917,7 +917,7 @@ async def lifespan(app: FastAPI):
     )
     if reset_on_start:
         reset_url = os.environ.get("FREYR_WEBHOOK_URL", "").strip()
-        reset_secret = os.environ.get("FREYR_CRON_SECRET", "").strip()
+        reset_secret = (os.environ.get("FREYR_MODFLOW_SHARED_SECRET", "") or os.environ.get("FREYR_CRON_SECRET", "")).strip()
         if reset_url and reset_secret:
             app.state.reset_task = asyncio.create_task(
                 reset_freyr_signal_state_once(reset_url, reset_secret),
