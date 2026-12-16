@@ -295,12 +295,17 @@ class FreyrEventStore:
                 "INSERT OR IGNORE INTO freyr_events(event_id, timestamp_ms, payload) VALUES (?, ?, ?)",
                 (event_id, timestamp_ms, json.dumps(payload, separators=(",", ":"))),
             )
-            if trade_payload is not None:
+            phase = str((trade_payload or {}).get("phase", "")).lower()
+            if trade_payload is not None and phase not in {"closed", "expired"}:
                 self._db.execute(
                     "INSERT INTO freyr_trade_state(symbol, payload, updated_at_ms) VALUES (?, ?, ?) "
                     "ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload, updated_at_ms=excluded.updated_at_ms",
                     (symbol, json.dumps(trade_payload, separators=(",", ":")), int(time.time() * 1000)),
                 )
+            else:
+                # A price-triggered exit often arrives with trade=None. Remove the
+                # persisted active state so a later process restart cannot resurrect it.
+                self._db.execute("DELETE FROM freyr_trade_state WHERE symbol = ?", (symbol,))
             self._db.execute("DELETE FROM freyr_events WHERE timestamp_ms < ?", (int(time.time() * 1000) - 30 * 86400_000,))
             self._db.commit()
 
@@ -345,6 +350,31 @@ class FreyrEventStore:
                 "SELECT payload FROM freyr_trade_state WHERE symbol = ?", (symbol,)
             ).fetchone()
         return json.loads(row[0]) if row else None
+
+    def clear_trade_state(self, symbol: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM freyr_trade_state WHERE symbol = ?", (symbol,))
+            self._db.commit()
+
+    def clear_signal_state(self) -> dict[str, int]:
+        """Clear persisted signal/outbox state while preserving nonce replay protection."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                counts = {
+                    "events": self._db.execute("SELECT COUNT(*) FROM freyr_events").fetchone()[0],
+                    "trade_states": self._db.execute("SELECT COUNT(*) FROM freyr_trade_state").fetchone()[0],
+                    "milestones": self._db.execute("SELECT COUNT(*) FROM freyr_milestones").fetchone()[0],
+                }
+                self._db.execute("DELETE FROM freyr_events")
+                self._db.execute("DELETE FROM freyr_trade_state")
+                self._db.execute("DELETE FROM freyr_milestones")
+                self._db.commit()
+                return counts
+            except Exception:
+                self._db.rollback()
+                self.healthy = False
+                raise
 
     def last_milestone(self, entry_time_ms: int) -> int:
         with self._lock:
@@ -478,8 +508,13 @@ def build_gold_engine(source: DataSource, store: FreyrEventStore) -> OrderflowSy
     # Gold entries must offer at least 1.8R to the next valid structural target.
     engine.aggregator.min_rr_ratio = 1.8
     saved_trade = store.load_trade("XAUUSDT")
-    if saved_trade:
+    if saved_trade and str(saved_trade.get("phase", "")).lower() in {
+        "watching", "position_open", "break_even", "trailing"
+    }:
         engine.aggregator._active_trades["XAUUSDT"] = _restore_trade(saved_trade)
+    elif saved_trade:
+        # Never restore a terminal trade as the current active setup.
+        store.clear_trade_state("XAUUSDT")
     previous_events = store.latest_events(1)
     if previous_events:
         engine.aggregator._last_signal_time["XAUUSDT"] = int(previous_events[-1].get("timestamp_ms") or 0)
@@ -646,8 +681,51 @@ def _trigger_freyr_signal_scan(url: str, secret: str) -> None:
         raise RuntimeError("Freyr signal scan did not confirm successful processing")
 
 
+def _trigger_freyr_signal_reset(url: str, secret: str) -> dict[str, Any]:
+    parsed = urllib.parse.urlsplit(url)
+    parent = parsed.path.rsplit("/", 1)[0]
+    reset_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parent + "/reset-signals", "", ""))
+    request = urllib.request.Request(
+        reset_url,
+        data=json.dumps({"confirm": "RESET_ALL_SIGNAL_DATA"}).encode("utf-8"),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {secret}",
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+            "User-Agent": "ModFlow-Freyr-State-Reset/1.0",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=70) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    if not result.get("ok", False):
+        raise RuntimeError("Freyr did not confirm the signal-data reset")
+    return result
+
+
+async def reset_freyr_signal_state_once(url: str, secret: str) -> None:
+    """Run the explicitly armed one-time cross-service signal reset."""
+    await asyncio.sleep(8.0)  # Allow the Freyr deployment to finish starting.
+    retry_delay = 3.0
+    while True:
+        try:
+            result = await asyncio.to_thread(_trigger_freyr_signal_reset, url, secret)
+            logger.warning("Freyr/Postgres signal reset confirmed: %s", result.get("reset", {}))
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            target = urllib.parse.urlsplit(url)
+            logger.exception(
+                "Freyr signal reset not yet confirmed for %s; retrying in %.1f seconds",
+                target.netloc, retry_delay,
+            )
+            await asyncio.sleep(retry_delay)
+            retry_delay = min(retry_delay * 2.0, 60.0)
+
+
 async def dispatch_freyr_events(store: FreyrEventStore) -> None:
-    """Push durable ModFlow outbox events into Freyr; retry until Freyr confirms processing."""
+    """Push durable events and reconcile trade lifecycle at least once per minute."""
     url = os.environ.get("FREYR_WEBHOOK_URL", "").strip()
     secret = os.environ.get("FREYR_CRON_SECRET", "").strip()
     if os.environ.get("FREYR_WEBHOOK_ENABLED", "0") != "1" or not url or not secret:
@@ -656,22 +734,29 @@ async def dispatch_freyr_events(store: FreyrEventStore) -> None:
             await asyncio.sleep(30.0)
 
     retry_delay = 2.0
+    last_successful_sync = 0.0
+    sync_interval = 60.0
     while True:
         try:
             pending = await asyncio.to_thread(store.pending_dispatches, 1000)
-            if not pending:
-                retry_delay = 2.0
-                await asyncio.sleep(2.0)
+            elapsed = time.monotonic() - last_successful_sync
+            if not pending and elapsed < sync_interval:
+                await asyncio.sleep(min(2.0, sync_interval - elapsed))
                 continue
+
+            # Do not rely on a new signal event to trigger lifecycle reconciliation.
+            # A periodic pull also recovers exits missed during a transient Freyr outage.
             await asyncio.to_thread(_trigger_freyr_signal_scan, url, secret)
-            await asyncio.to_thread(store.mark_dispatched, pending)
+            if pending:
+                await asyncio.to_thread(store.mark_dispatched, pending)
+            last_successful_sync = time.monotonic()
             retry_delay = 2.0
         except asyncio.CancelledError:
             raise
         except Exception:
             target = urllib.parse.urlsplit(url)
             logger.exception(
-                "Freyr event push failed for %s%s; retrying in %.1f seconds",
+                "Freyr event push/reconciliation failed for %s%s; retrying in %.1f seconds",
                 target.netloc, target.path, retry_delay,
             )
             await asyncio.sleep(retry_delay)
@@ -783,6 +868,10 @@ async def lifespan(app: FastAPI):
     runtime_settings.DB_PATH = os.environ.get("MODFLOW_DB_PATH", "/data/modflow.db")
     os.environ.setdefault("FREYR_MODFLOW_SESSIONS_ONLY", "1")
     store = FreyrEventStore(os.environ.get("MODFLOW_EVENT_DB_PATH", "/data/modflow-events.sqlite3"))
+    reset_on_start = os.environ.get("FREYR_RESET_STATE_ON_START", "0") == "1"
+    if reset_on_start:
+        counts = store.clear_signal_state()
+        logger.warning("One-time Freyr signal-state reset: cleared ModFlow event store %s", counts)
     source = await probe_gold_data_source()
     engine = build_gold_engine(source, store)
 
@@ -826,14 +915,25 @@ async def lifespan(app: FastAPI):
     app.state.webhook_task = asyncio.create_task(
         dispatch_freyr_events(store), name="modflow-freyr-event-dispatcher"
     )
+    if reset_on_start:
+        reset_url = os.environ.get("FREYR_WEBHOOK_URL", "").strip()
+        reset_secret = os.environ.get("FREYR_CRON_SECRET", "").strip()
+        if reset_url and reset_secret:
+            app.state.reset_task = asyncio.create_task(
+                reset_freyr_signal_state_once(reset_url, reset_secret),
+                name="modflow-freyr-one-time-reset",
+            )
+        else:
+            logger.error("One-time signal reset was armed but FREYR_WEBHOOK_URL/FREYR_CRON_SECRET is missing")
     try:
         yield
     finally:
-        for task_name in ("failover_task", "milestone_task", "webhook_task"):
-            task = getattr(app.state, task_name)
-            if not task.done():
+        for task_name in ("failover_task", "milestone_task", "webhook_task", "reset_task"):
+            task = getattr(app.state, task_name, None)
+            if task is not None and not task.done():
                 task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
         current_engine: OrderflowSystem = app.state.engine
         try:
             await current_engine.stop()
