@@ -1161,13 +1161,17 @@ class OrderflowSystem:
         callback, and one transient persistence or alert error must not escape into the feed
         loop (the tick path was hardened for exactly this; the signal path was not).
         """
-        if (
-            os.environ.get("FREYR_MODFLOW_SESSIONS_ONLY") == "1"
-            and symbol == "XAUUSDT"
-            and signal.signal_type in (SignalType.ABSORPTION, SignalType.VWAP)
-            and not _freyr_entry_session_open()
-        ):
-            self.aggregator.record_decision("session_closed", symbol, signal_type=signal.signal_type.value)
+        # Freyr publishes new XAUUSD entries only during London and New York.
+        # This gate is unconditional: a missing Render environment variable must
+        # never silently reopen the Asian or off-session publication window.
+        # It blocks new entries only; tick-based management of existing trades
+        # continues through _on_tick / check_price_exit outside these sessions.
+        if symbol == "XAUUSDT" and not _freyr_entry_session_open():
+            self.aggregator.record_decision(
+                "session_closed",
+                symbol,
+                signal_type=signal.signal_type.value,
+            )
             return
 
         # Absorption entries rely on qualified profile levels. Never treat candle-range
