@@ -23,6 +23,7 @@ from orderflow_system.freyr_service import (
     ANALYSIS_MIN_HISTORY,
     _parse_binance_analysis_klines,
     _parse_hyperliquid_analysis_candles,
+    _news_analysis_candle_window,
 )
 
 
@@ -251,6 +252,22 @@ def test_analysis_market_data_exposes_enough_history_for_four_hour_chart_reviews
 def test_analysis_history_window_covers_four_hour_review():
     assert ANALYSIS_CANDLE_HISTORY >= ANALYSIS_MIN_HISTORY
     assert ANALYSIS_MIN_HISTORY >= 30 * 4 * 60
+
+
+def test_news_analysis_market_data_window_is_bounded_ordered_and_deduplicated():
+    from orderflow_system.data.models import Candle
+
+    candles = [
+        Candle(timestamp_ms=index * 60_000, open=2300.0, high=2302.0, low=2299.0,
+               close=2301.0, volume=10.0, buy_volume=6.0, sell_volume=4.0)
+        for index in range(1_850)
+    ]
+    candles.append(candles[-1])
+    window = _news_analysis_candle_window(candles)
+
+    assert len(window) == 1_800
+    assert window[0].timestamp_ms == 50 * 60_000
+    assert window[-1].timestamp_ms == 1_849 * 60_000
 
 
 def test_binance_analysis_candles_preserve_aggressor_side_volume():
