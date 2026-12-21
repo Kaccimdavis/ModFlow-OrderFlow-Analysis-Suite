@@ -40,9 +40,24 @@ logger = logging.getLogger(__name__)
 
 ANALYSIS_MIN_HISTORY = 47_520  # 33 x 1,440 closed M1 candles; never lower the daily-history requirement.
 ANALYSIS_INTERVAL_MS = 60_000
+NEWS_ANALYSIS_CANDLE_LIMIT = 1_800
 BINANCE_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
 ANALYSIS_HISTORY_LOCK = asyncio.Lock()
+
+
+def _news_analysis_candle_window(candles: list[Candle], limit: int = NEWS_ANALYSIS_CANDLE_LIMIT) -> list[Candle]:
+    """Return a bounded, ordered window of completed M1 bars for pre-news analysis."""
+    safe_limit = max(120, min(int(limit), NEWS_ANALYSIS_CANDLE_LIMIT))
+    ordered = sorted(
+        (c for c in candles if isinstance(c.timestamp_ms, int) and c.timestamp_ms >= 0
+         and all(math.isfinite(v) for v in (c.open, c.high, c.low, c.close, c.volume))
+         and c.open > 0 and c.high >= max(c.open, c.close, c.low)
+         and c.low <= min(c.open, c.close, c.high) and c.volume >= 0),
+        key=lambda c: c.timestamp_ms,
+    )
+    deduped = {c.timestamp_ms: c for c in ordered}
+    return list(deduped.values())[-safe_limit:]
 
 
 def _parse_binance_analysis_klines(rows: list) -> list[Candle]:
@@ -1187,6 +1202,9 @@ async def analysis_market_data(
                     raise HTTPException(status_code=503, detail=detail) from exc
     if len(candles) < ANALYSIS_MIN_HISTORY:
         raise HTTPException(status_code=503, detail="ModFlow has insufficient closed candle history")
+    analysis_candles = _news_analysis_candle_window(candles)
+    if len(analysis_candles) < 900:
+        raise HTTPException(status_code=503, detail="ModFlow has insufficient recent closed candle history for news analysis")
     book = pipeline.orderbook_tracker.latest_snapshot
     book_age_ms = max(0, int(time.time() * 1000) - int(book.timestamp_ms)) if book else None
     live_book = book if book is not None and not book.stale and book_age_ms is not None and book_age_ms <= 60_000 else None
@@ -1197,6 +1215,7 @@ async def analysis_market_data(
         "symbol": "XAUUSD",
         "provider_symbol": "XAUUSDT",
         "timeframe": "1m",
+        "candle_window": "last 1800 completed 1m bars",
         "current_price": float(pipeline.current_price),
         "last_tick_at": int(market["last_tick_at"] or 0),
         "source": request.app.state.market_source,
@@ -1208,7 +1227,7 @@ async def analysis_market_data(
             "timestamp_ms": int(candle.timestamp_ms), "open": float(candle.open), "high": float(candle.high),
             "low": float(candle.low), "close": float(candle.close), "volume": float(candle.volume),
             "buy_volume": float(candle.buy_volume), "sell_volume": float(candle.sell_volume),
-        } for candle in candles],
+        } for candle in analysis_candles],
         "orderbook": _json_value(live_book) if live_book is not None else None,
         "orderbook_age_ms": book_age_ms if live_book is not None else None,
         "generated_at": int(time.time() * 1000),
